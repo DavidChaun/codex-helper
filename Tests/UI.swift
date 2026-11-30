@@ -175,7 +175,7 @@ struct UICheck {
         delegate.workBuddyState = WorkBuddyAccountState(remaining: 2500, unit: "积分", checkedIn: true,
                                                         checkinActive: true, todayCredit: 10, streakDays: 3)
         delegate.selectProvider(.workBuddy)
-        precondition(delegate.status.button?.attributedTitle.string == "WB\n2,500" || delegate.status.button?.attributedTitle.string == "WB\n2500",
+        precondition(delegate.status.button?.attributedTitle.string == "credits\n2,500" || delegate.status.button?.attributedTitle.string == "credits\n2500",
                      "WorkBuddy tab must show remaining credits in status bar")
         precondition(!delegate.status.menu!.items.contains { $0.title.contains("Colab") },
                      "WorkBuddy tab must not show Colab")

@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-app="Codex Helper.app"
+app="AI Subscription Bar.app"
 mkdir -p "$app/Contents/MacOS"
 mkdir -p "$app/Contents/Resources"
 mkdir -p "$app/Contents/Frameworks"
@@ -22,12 +22,12 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>CodexQuotaBar</string>
 <key>CFBundleIdentifier</key><string>local.codex.quota-bar</string>
-<key>CFBundleName</key><string>Codex Helper</string>
-<key>CFBundleDisplayName</key><string>Codex Helper</string>
+<key>CFBundleName</key><string>AI Subscription Bar</string>
+<key>CFBundleDisplayName</key><string>AI Subscription Bar</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>78</string>
-<key>CFBundleShortVersionString</key><string>1.12.4</string>
+<key>CFBundleVersion</key><string>79</string>
+<key>CFBundleShortVersionString</key><string>1.12.5</string>
 <key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>

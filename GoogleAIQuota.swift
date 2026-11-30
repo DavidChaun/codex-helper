@@ -31,7 +31,7 @@ enum QuotaProvider: String, CaseIterable {
         case .gemini: return "G"
         case .antigravity: return "AG"
         case .colab: return "CU"
-        case .workBuddy: return "WB"
+        case .workBuddy: return "credits"
         }
     }
 }

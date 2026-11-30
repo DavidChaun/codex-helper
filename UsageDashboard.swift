@@ -277,7 +277,7 @@ enum UsageDashboard {
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Codex Helper · 用量与额度面板</title>
+        <title>AI Subscription Bar · 用量与额度面板</title>
         <style>
         :root {
           --bg: #f3f5f9;
@@ -448,7 +448,7 @@ enum UsageDashboard {
         <div class="wrap">
           <div class="topbar">
             <div class="brand">
-              <h1>Codex Helper · 额度与用量面板</h1>
+              <h1>AI Subscription Bar · 额度与用量面板</h1>
               <div class="sub">
                 <span><span class="live-dot"></span> 实时渲染（本地直读，无后台服务）</span>
                 <span id="metaLine">正在加载…</span>

@@ -876,12 +876,12 @@ private final class GlassTabBar: NSView {
 }
 
 private func applyGlassBackdrop(to window: NSWindow) {
-    window.titlebarAppearsTransparent = true
-    window.isOpaque = false
-    window.backgroundColor = .clear
+    window.titlebarAppearsTransparent = false
+    window.isOpaque = true
+    window.backgroundColor = .windowBackgroundColor
     guard let content = window.contentView else { return }
     let backdrop = NSVisualEffectView(frame: content.bounds)
-    backdrop.material = .hudWindow
+    backdrop.material = .windowBackground
     backdrop.blendingMode = .behindWindow
     backdrop.state = .active
     backdrop.autoresizingMask = [.width, .height]
@@ -1425,7 +1425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     @objc func refreshGemini() {
         guard !geminiRefreshing else { return }
         geminiRefreshing = true
-        render()
+        if !menuTracking { render() } else { updateStatusBar() }
         let cookie = googleCookie
         let useChrome = chromeCookieEnabled
         DispatchQueue.global(qos: .utility).async {
@@ -1449,7 +1449,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         refreshAntigravityTokenUsage()
         guard !antigravityRefreshing else { return }
         antigravityRefreshing = true
-        render()
+        if !menuTracking { render() } else { updateStatusBar() }
         DispatchQueue.global(qos: .utility).async {
             let result = Result { try AntigravityQuotaReader.readQuota() }
             DispatchQueue.main.async {
@@ -1509,7 +1509,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     @objc func refreshColab() {
         guard colabEnabled, !colabRefreshing else { return }
         colabRefreshing = true
-        render()
+        if !menuTracking { render() } else { updateStatusBar() }
         let cookie = googleCookie
         let baseline = colabBaselineUnits
         let useChrome = chromeCookieEnabled
@@ -1553,7 +1553,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         refreshTokenUsage()
         guard !refreshing else { return }
         refreshing = true
-        render()
+        if !menuTracking { render() } else { updateStatusBar() }
         DispatchQueue.global(qos: .utility).async {
             let result = Result { try readQuota() }
             DispatchQueue.main.async {
@@ -1642,7 +1642,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             let body: String
             if let remaining = workBuddyState?.remaining {
                 let formatted = remaining.formatted(.number.precision(.fractionLength(0...1)))
-                body = "WB\n\(formatted)"
+                body = "credits\n\(formatted)"
                 accessibility = "WorkBuddy 剩余积分 \(formatted)"
             } else {
                 body = workBuddyBusy ? "正在\n读取" : "积分\n不可用"
@@ -2206,7 +2206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             menu.addItem(logs)
         }
         menu.addItem(.separator())
-        let quit = NSMenuItem(title: "退出 Codex Helper", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let quit = NSMenuItem(title: "退出 AI Subscription Bar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
         menu.addItem(quit)
     }
@@ -2500,8 +2500,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 420, height: 292),
-                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 292),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "按日期查询用量"
         window.isReleasedWhenClosed = false
         window.center()
@@ -2632,16 +2632,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 696),
-                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "Codex Helper 设置"
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 696),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.title = "AI Subscription Bar 设置"
         window.isReleasedWhenClosed = false
         window.center()
         applyGlassBackdrop(to: window)
         guard let content = window.contentView else { return }
         content.addSubview(glassIconBadge("slider.horizontal.3", frame: NSRect(x: 24, y: 627, width: 38, height: 38)))
         content.addSubview(label("偏好设置", frame: NSRect(x: 76, y: 644, width: 360, height: 29), size: 23, weight: .semibold))
-        content.addSubview(label("按你的工作方式，配置 Helper。", frame: NSRect(x: 76, y: 622, width: 360, height: 18), size: 12, color: .secondaryLabelColor))
+        content.addSubview(label("按你的工作方式，配置 AI Subscription Bar。", frame: NSRect(x: 76, y: 622, width: 360, height: 18), size: 12, color: .secondaryLabelColor))
         content.addSubview(label("集成服务", frame: NSRect(x: 26, y: 582, width: 410, height: 20), size: 12, weight: .semibold, color: .secondaryLabelColor))
         content.addSubview(CardSurface(frame: NSRect(x: 24, y: 386, width: 412, height: 186)))
 
@@ -2741,7 +2741,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         content.addSubview(save)
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "未知"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "未知"
-        content.addSubview(label("Codex Helper \(version) · Build \(build)", frame: NSRect(x: 26, y: 30, width: 300, height: 18), size: 11, color: .secondaryLabelColor))
+        content.addSubview(label("AI Subscription Bar \(version) · Build \(build)", frame: NSRect(x: 26, y: 30, width: 300, height: 18), size: 11, color: .secondaryLabelColor))
         settingsWindow = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
