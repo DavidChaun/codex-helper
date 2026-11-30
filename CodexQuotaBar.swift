@@ -551,20 +551,363 @@ func readTokenUsage(_ reader: CodexTokenUsageReader, quota: Quota?, quotaObserve
     return (snapshot, historyWarning == nil ? try JSONEncoder().encode(history) : nil)
 }
 
+private func isDarkAppearance(_ appearance: NSAppearance?) -> Bool {
+    appearance?.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+}
+
+private func lerpColor(_ a: (CGFloat, CGFloat, CGFloat), _ b: (CGFloat, CGFloat, CGFloat), t: CGFloat, alpha: CGFloat = 1) -> NSColor {
+    let c = max(0, min(1, t))
+    return NSColor(srgbRed: a.0 + (b.0 - a.0) * c,
+                   green: a.1 + (b.1 - a.1) * c,
+                   blue: a.2 + (b.2 - a.2) * c,
+                   alpha: alpha)
+}
+
+/// Smoothly shifts from fresh light green (100% remaining) -> warm amber (45%) -> coral red (0%).
+private func quotaConsumptionColor(remaining: Double, stale: Bool) -> NSColor {
+    guard !stale else { return NSColor.secondaryLabelColor.withAlphaComponent(0.55) }
+    let p = CGFloat(max(0, min(100, remaining)) / 100.0)
+    let lightGreen: (CGFloat, CGFloat, CGFloat) = (0.34, 0.84, 0.56)
+    let warmAmber:  (CGFloat, CGFloat, CGFloat) = (0.96, 0.72, 0.24)
+    let coralRed:   (CGFloat, CGFloat, CGFloat) = (0.94, 0.30, 0.32)
+    if p >= 0.45 {
+        let t = (1.0 - p) / 0.55
+        return lerpColor(lightGreen, warmAmber, t: t, alpha: 0.95)
+    } else {
+        let t = (0.45 - p) / 0.45
+        return lerpColor(warmAmber, coralRed, t: t, alpha: 0.96)
+    }
+}
+
+private final class VerticallyCenteredTextFieldCell: NSTextFieldCell {
+    override func drawingRect(forBounds rect: NSRect) -> NSRect {
+        var r = super.drawingRect(forBounds: rect)
+        let size = cellSize(forBounds: rect)
+        let delta = max(0, rect.height - size.height)
+        r.origin.y += floor(delta / 2.0)
+        r.size.height = ceil(size.height)
+        return r
+    }
+}
+
 private final class CardSurface: NSView {
+    private let cornerRadius: CGFloat
+    override var isOpaque: Bool { false }
+
+    init(frame: NSRect, cornerRadius: CGFloat = 14) {
+        self.cornerRadius = cornerRadius
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        updateShadow()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func updateShadow() {
+        let dark = isDarkAppearance(effectiveAppearance)
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = dark ? 0.22 : 0.05
+        layer?.shadowRadius = dark ? 5 : 3
+        layer?.shadowOffset = CGSize(width: 0, height: -1)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
-        NSColor.controlBackgroundColor.withAlphaComponent(0.65).setFill()
-        path.fill()
-        NSColor.separatorColor.withAlphaComponent(0.35).setStroke()
-        path.lineWidth = 0.5
+        let dark = isDarkAppearance(effectiveAppearance)
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius)
+
+        // Clean, airy frosted glass fill (lets macOS native menu/window blur breathe through)
+        let topFill = dark ? NSColor(white: 1.0, alpha: 0.10) : NSColor(white: 1.0, alpha: 0.68)
+        let botFill = dark ? NSColor(white: 1.0, alpha: 0.04) : NSColor(white: 0.98, alpha: 0.44)
+        if let grad = NSGradient(starting: topFill, ending: botFill) {
+            grad.draw(in: path, angle: -90)
+        }
+
+        // Subtle top-edge specular catch line
+        NSGraphicsContext.saveGraphicsState()
+        path.addClip()
+        let rimRect = NSRect(x: rect.minX + cornerRadius * 0.4, y: rect.maxY - 1.0,
+                             width: max(0, rect.width - cornerRadius * 0.8), height: 1.0)
+        let rimColor = dark ? NSColor.white.withAlphaComponent(0.24) : NSColor.white.withAlphaComponent(0.90)
+        if let rim = NSGradient(colorsAndLocations: (rimColor.withAlphaComponent(0), 0.0),
+                                (rimColor, 0.25), (rimColor, 0.75),
+                                (rimColor.withAlphaComponent(0), 1.0)) {
+            rim.draw(in: rimRect, angle: 0)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        // Hairline glass border
+        (dark ? NSColor.white.withAlphaComponent(0.14) : NSColor.black.withAlphaComponent(0.08)).setStroke()
+        path.lineWidth = 0.65
         path.stroke()
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        updateShadow()
         needsDisplay = true
     }
+}
+
+private final class GlassProgressBar: NSView {
+    private let progress: Double
+    private let stale: Bool
+    override var isOpaque: Bool { false }
+
+    init(frame: NSRect, progress: Double, stale: Bool) {
+        self.progress = max(0, min(100, progress))
+        self.stale = stale
+        super.init(frame: frame)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let dark = isDarkAppearance(effectiveAppearance)
+        let r = bounds.height / 2
+        let track = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), xRadius: r, yRadius: r)
+        (dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.07)).setFill()
+        track.fill()
+        (dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.05)).setStroke()
+        track.lineWidth = 0.5
+        track.stroke()
+
+        guard progress > 0 else { return }
+        let fillWidth = max(bounds.height, bounds.width * CGFloat(progress / 100.0))
+        let fillRect = NSRect(x: 0, y: 0, width: min(bounds.width, fillWidth), height: bounds.height)
+        let fillPath = NSBezierPath(roundedRect: fillRect, xRadius: r, yRadius: r)
+        let startColor: NSColor
+        let endColor: NSColor
+        if stale {
+            startColor = NSColor.secondaryLabelColor.withAlphaComponent(0.45)
+            endColor = NSColor.secondaryLabelColor.withAlphaComponent(0.30)
+        } else {
+            // Light mint green when full, progressively shifting toward amber & coral red as consumed
+            startColor = quotaConsumptionColor(remaining: min(100, progress + 18), stale: false)
+            endColor = quotaConsumptionColor(remaining: progress, stale: false)
+        }
+        if let gradient = NSGradient(starting: startColor, ending: endColor) {
+            gradient.draw(in: fillPath, angle: 0)
+        }
+        // Delicate top specular sheen
+        let glossRect = NSRect(x: 1, y: bounds.midY, width: max(0, fillRect.width - 2), height: bounds.height * 0.40)
+        let gloss = NSBezierPath(roundedRect: glossRect, xRadius: glossRect.height / 2, yRadius: glossRect.height / 2)
+        NSColor.white.withAlphaComponent(stale ? 0.12 : 0.28).setFill()
+        gloss.fill()
+    }
+}
+
+private final class StatusDotView: NSView {
+    private let dotColor: NSColor
+    override var isOpaque: Bool { false }
+
+    init(frame: NSRect, color: NSColor) {
+        self.dotColor = color
+        super.init(frame: frame)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let circle = NSBezierPath(ovalIn: bounds)
+        dotColor.setFill()
+        circle.fill()
+    }
+}
+
+private final class GlassPillLabel: NSTextField {
+    convenience init(pillText: String) {
+        self.init(frame: .zero)
+        cell = VerticallyCenteredTextFieldCell(textCell: pillText)
+        isEditable = false
+        isSelectable = false
+        isBezeled = false
+        drawsBackground = false
+        lineBreakMode = .byTruncatingTail
+        alignment = .center
+        stringValue = pillText
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updatePillStyle()
+    }
+
+    func updatePillStyle() {
+        let dark = isDarkAppearance(effectiveAppearance)
+        wantsLayer = true
+        layer?.cornerRadius = bounds.height / 2
+        layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(dark ? 0.20 : 0.11).cgColor
+        layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(dark ? 0.38 : 0.24).cgColor
+        layer?.borderWidth = 0.75
+    }
+}
+
+private final class GlassTabButton: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+private final class GlassTabBar: NSView {
+    var selectedSegment: Int = 0
+    private weak var actionTarget: AnyObject?
+    private var actionSelector: Selector?
+    private var buttons: [GlassTabButton] = []
+    private let indicator = NSView()
+    private var segmentFrames: [NSRect] = []
+    override var isOpaque: Bool { false }
+
+    init(frame: NSRect, labels: [String], selected: Int, target: AnyObject, action: Selector) {
+        self.selectedSegment = max(0, min(max(0, labels.count - 1), selected))
+        self.actionTarget = target
+        self.actionSelector = action
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 11
+        layer?.masksToBounds = false
+
+        let pad: CGFloat = 3
+        let innerWidth = frame.width - pad * 2
+        let innerHeight = frame.height - pad * 2
+        let fontSize: CGFloat = labels.count >= 5 ? 10.5 : (labels.count == 4 ? 11.5 : 12.0)
+        let font = NSFont.systemFont(ofSize: fontSize, weight: .medium)
+        let rawWidths = labels.map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) + 12 }
+        let sumRaw = max(1, rawWidths.reduce(0, +))
+        let extra = max(0, innerWidth - sumRaw) / CGFloat(max(1, labels.count))
+        let scale = sumRaw > innerWidth ? innerWidth / sumRaw : 1.0
+
+        var x = pad
+        for (i, raw) in rawWidths.enumerated() {
+            let w = (i == labels.count - 1) ? max(24, frame.width - pad - x) : floor(raw * scale + extra)
+            segmentFrames.append(NSRect(x: x, y: pad, width: w, height: innerHeight))
+            x += w
+        }
+
+        indicator.wantsLayer = true
+        indicator.layer?.cornerRadius = 8.5
+        indicator.layer?.masksToBounds = false
+        if selectedSegment < segmentFrames.count {
+            indicator.frame = segmentFrames[selectedSegment]
+        }
+        addSubview(indicator)
+
+        for (i, title) in labels.enumerated() {
+            let btn = GlassTabButton(frame: segmentFrames[i])
+            btn.isBordered = false
+            btn.title = title
+            btn.font = font
+            btn.alignment = .center
+            btn.tag = i
+            btn.target = self
+            btn.action = #selector(tabClicked(_:))
+            btn.setButtonType(.momentaryChange)
+            addSubview(btn)
+            buttons.append(btn)
+        }
+        updateAppearance()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func tabClicked(_ sender: NSButton) {
+        let idx = sender.tag
+        guard idx >= 0, idx < segmentFrames.count, idx != selectedSegment else { return }
+        selectedSegment = idx
+        updateButtonTitles()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.22
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            ctx.allowsImplicitAnimation = true
+            self.indicator.animator().frame = self.segmentFrames[idx]
+        }
+        if let target = actionTarget, let sel = actionSelector {
+            _ = target.perform(sel, with: self)
+        }
+    }
+
+    private func updateButtonTitles() {
+        let fontSize: CGFloat = buttons.count >= 5 ? 10.5 : (buttons.count == 4 ? 11.5 : 12.0)
+        for (i, btn) in buttons.enumerated() {
+            let active = (i == selectedSegment)
+            let weight: NSFont.Weight = active ? .semibold : .medium
+            let color: NSColor = active ? .labelColor : .secondaryLabelColor
+            let p = NSMutableParagraphStyle()
+            p.alignment = .center
+            btn.attributedTitle = NSAttributedString(string: btn.title, attributes: [
+                .font: NSFont.systemFont(ofSize: fontSize, weight: weight),
+                .foregroundColor: color,
+                .paragraphStyle: p
+            ])
+        }
+    }
+
+    private func updateAppearance() {
+        let dark = isDarkAppearance(effectiveAppearance)
+        indicator.layer?.backgroundColor = dark
+            ? NSColor(white: 1.0, alpha: 0.18).cgColor
+            : NSColor(white: 1.0, alpha: 0.92).cgColor
+        indicator.layer?.borderColor = dark
+            ? NSColor.white.withAlphaComponent(0.24).cgColor
+            : NSColor.black.withAlphaComponent(0.06).cgColor
+        indicator.layer?.borderWidth = 0.6
+        indicator.layer?.shadowColor = NSColor.black.cgColor
+        indicator.layer?.shadowOpacity = dark ? 0.25 : 0.10
+        indicator.layer?.shadowRadius = 2.5
+        indicator.layer?.shadowOffset = CGSize(width: 0, height: -0.8)
+        updateButtonTitles()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let dark = isDarkAppearance(effectiveAppearance)
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 11, yRadius: 11)
+        (dark ? NSColor.white.withAlphaComponent(0.07) : NSColor.black.withAlphaComponent(0.055)).setFill()
+        path.fill()
+        (dark ? NSColor.white.withAlphaComponent(0.12) : NSColor.black.withAlphaComponent(0.07)).setStroke()
+        path.lineWidth = 0.6
+        path.stroke()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+}
+
+private func applyGlassBackdrop(to window: NSWindow) {
+    window.titlebarAppearsTransparent = true
+    window.isOpaque = false
+    window.backgroundColor = .clear
+    guard let content = window.contentView else { return }
+    let backdrop = NSVisualEffectView(frame: content.bounds)
+    backdrop.material = .hudWindow
+    backdrop.blendingMode = .behindWindow
+    backdrop.state = .active
+    backdrop.autoresizingMask = [.width, .height]
+    content.addSubview(backdrop, positioned: .below, relativeTo: content.subviews.first)
+}
+
+private func glassIconBadge(_ name: String, frame: NSRect, color: NSColor = .controlAccentColor) -> NSView {
+    let container = CardSurface(frame: frame, cornerRadius: 11)
+    let icon = symbol(name, frame: NSRect(x: 6, y: 6, width: frame.width - 12, height: frame.height - 12), color: color)
+    container.addSubview(icon)
+    return container
+}
+
+private func centeredLabel(_ text: String, frame: NSRect, size: CGFloat = 13,
+                           weight: NSFont.Weight = .regular, color: NSColor = .labelColor) -> NSTextField {
+    let field = NSTextField(frame: frame)
+    field.cell = VerticallyCenteredTextFieldCell(textCell: text)
+    field.isEditable = false
+    field.isSelectable = false
+    field.isBezeled = false
+    field.drawsBackground = false
+    field.font = .systemFont(ofSize: size, weight: weight)
+    field.textColor = color
+    field.lineBreakMode = .byTruncatingTail
+    field.stringValue = text
+    return field
 }
 
 private func label(_ text: String, frame: NSRect, size: CGFloat = 13,
@@ -598,8 +941,8 @@ func menuInfo(_ text: String) -> NSView {
 }
 
 func quotaHeading(_ name: String, plan: String?) -> NSView {
-    let view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 42))
-    let title = label(name, frame: NSRect(x: 14, y: 10, width: plan == nil ? 292 : 192, height: 25), size: 18, weight: .bold)
+    let view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 40))
+    let title = centeredLabel(name, frame: NSRect(x: 14, y: 8, width: plan == nil ? 292 : 196, height: 24), size: 18, weight: .bold)
     title.toolTip = name
     view.addSubview(title)
     if let plan {
@@ -608,31 +951,32 @@ func quotaHeading(_ name: String, plan: String?) -> NSView {
         if normalized == "prolite" { text = "ProLite" }
         else if plan.rangeOfCharacter(from: .uppercaseLetters) != nil { text = plan }
         else { text = plan.capitalized }
-        let badge = label(text, frame: NSRect(x: 222, y: 13, width: 84, height: 19), size: 12, weight: .semibold, color: .controlAccentColor)
-        badge.alignment = .right
+        let badge = GlassPillLabel(pillText: text)
+        badge.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        badge.textColor = .controlAccentColor
+        let pillWidth = min(98, max(54, ceil(badge.intrinsicContentSize.width) + 20))
+        badge.frame = NSRect(x: 306 - pillWidth, y: 10, width: pillWidth, height: 20)
         badge.toolTip = text
+        badge.updatePillStyle()
         view.addSubview(badge)
     }
     return view
 }
 
 func quotaRow(_ window: Window, stale: Bool) -> NSView {
-    let view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 88))
-    let card = CardSurface(frame: NSRect(x: 12, y: 4, width: 296, height: 80))
+    let view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 90))
+    let card = CardSurface(frame: NSRect(x: 12, y: 4, width: 296, height: 82), cornerRadius: 14)
     view.addSubview(card)
-    let title = label("\(window.label)额度", frame: NSRect(x: 26, y: 58, width: 170, height: 18), weight: .medium)
-    let value = label("\(window.remaining)%", frame: NSRect(x: 198, y: 47, width: 96, height: 32), size: 25, weight: .semibold)
-    value.font = .monospacedDigitSystemFont(ofSize: 25, weight: .semibold)
+    let title = centeredLabel("\(window.label)额度", frame: NSRect(x: 26, y: 58, width: 170, height: 18), weight: .semibold)
+    let value = centeredLabel("\(window.remaining)%", frame: NSRect(x: 198, y: 50, width: 96, height: 28), size: 24, weight: .bold)
+    value.font = .monospacedDigitSystemFont(ofSize: 24, weight: .bold)
     value.alignment = .right
-    value.textColor = stale ? .secondaryLabelColor : window.remaining <= 10 ? .systemRed : .labelColor
+    value.textColor = stale ? .secondaryLabelColor : window.remaining <= 15 ? quotaConsumptionColor(remaining: Double(window.remaining), stale: false) : .labelColor
     value.setAccessibilityLabel("\(window.label)额度剩余 \(window.remaining)%" + (stale ? "，上次结果" : ""))
-    let remaining = label(stale ? "上次结果" : "剩余额度", frame: NSRect(x: 26, y: 40, width: 170, height: 16), size: 10, color: .secondaryLabelColor)
-    let bar = NSProgressIndicator(frame: NSRect(x: 26, y: 29, width: 268, height: 6))
-    bar.isIndeterminate = false
-    bar.minValue = 0
-    bar.maxValue = 100
-    bar.doubleValue = Double(window.remaining)
-    bar.style = .bar
+    let dotColor = quotaConsumptionColor(remaining: Double(window.remaining), stale: stale)
+    let dot = StatusDotView(frame: NSRect(x: 26, y: 45, width: 6, height: 6), color: dotColor)
+    let remaining = centeredLabel(stale ? "上次结果" : "剩余额度", frame: NSRect(x: 36, y: 41, width: 160, height: 14), size: 10.5, color: .secondaryLabelColor)
+    let bar = GlassProgressBar(frame: NSRect(x: 26, y: 27, width: 268, height: 8), progress: Double(window.remaining), stale: stale)
     bar.setAccessibilityLabel("\(window.label)额度剩余百分比")
     let reset: String
     if let timestamp = window.resetsAt {
@@ -640,33 +984,21 @@ func quotaRow(_ window: Window, stale: Bool) -> NSView {
         formatter.dateFormat = "M月d日 HH:mm"
         reset = "\(formatter.string(from: Date(timeIntervalSince1970: timestamp))) 重置"
     } else { reset = "重置时间暂不可用" }
-    let subtitle = label(reset, frame: NSRect(x: 26, y: 9, width: 268, height: 16), size: 10, color: .secondaryLabelColor)
-    [title, value, remaining, bar, subtitle].forEach { view.addSubview($0) }
+    let subtitle = centeredLabel(reset, frame: NSRect(x: 26, y: 9, width: 268, height: 14), size: 10.5, color: .secondaryLabelColor)
+    [title, value, dot, remaining, bar, subtitle].forEach { view.addSubview($0) }
     return view
 }
 
 func providerSwitcherView(selected: QuotaProvider, providers: [QuotaProvider], target: AnyObject, action: Selector) -> NSView {
-    let view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 38))
-    let labels = providers.map(\.displayName)
-    let control = NSSegmentedControl(labels: labels, trackingMode: .selectOne, target: target, action: action)
-    control.frame = NSRect(x: 8, y: 6, width: 304, height: 26)
-    control.segmentStyle = .rounded
-    let fontSize: CGFloat = providers.count >= 5 ? 10.5 : (providers.count == 4 ? 11.5 : 12.5)
-    let font = NSFont.systemFont(ofSize: fontSize, weight: .medium)
-    control.font = font
-    let totalWidth: CGFloat = 298
-    let rawWidths = labels.map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) + 12 }
-    let sumRaw = max(1, rawWidths.reduce(0, +))
-    let extra = max(0, totalWidth - sumRaw) / CGFloat(max(1, labels.count))
-    let scale = sumRaw > totalWidth ? totalWidth / sumRaw : 1.0
-    for (index, raw) in rawWidths.enumerated() {
-        control.setWidth(floor(raw * scale + extra), forSegment: index)
-    }
-    if let idx = providers.firstIndex(of: selected) {
-        control.selectedSegment = idx
-    }
-    control.setAccessibilityLabel("切换额度服务")
-    view.addSubview(control)
+    let view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 40))
+    let selectedIndex = providers.firstIndex(of: selected) ?? 0
+    let tabBar = GlassTabBar(frame: NSRect(x: 10, y: 4, width: 300, height: 32),
+                             labels: providers.map(\.displayName),
+                             selected: selectedIndex,
+                             target: target,
+                             action: action)
+    tabBar.setAccessibilityLabel("切换额度服务")
+    view.addSubview(tabBar)
     return view
 }
 
@@ -720,38 +1052,83 @@ func providerStatusBarIcon(for provider: QuotaProvider) -> NSImage {
             star.close()
             star.fill()
         case .antigravity:
-            // Antigravity rising arch / stylized A mark
-            let arch = NSBezierPath()
-            arch.lineWidth = 1.75
-            arch.lineCapStyle = .round
-            arch.lineJoinStyle = .round
-            arch.move(to: NSPoint(x: 2.6, y: 2.3))
-            arch.line(to: NSPoint(x: cx, y: 13.0))
-            arch.line(to: NSPoint(x: 12.4, y: 2.3))
-            arch.stroke()
-            let wave = NSBezierPath()
-            wave.lineWidth = 1.55
-            wave.lineCapStyle = .round
-            wave.move(to: NSPoint(x: 4.5, y: 5.8))
-            wave.curve(to: NSPoint(x: 10.5, y: 5.8),
-                       controlPoint1: NSPoint(x: 6.4, y: 7.9),
-                       controlPoint2: NSPoint(x: 8.6, y: 7.9))
-            wave.stroke()
+            // Official Google Antigravity silhouette: narrow parabolic crown + S-curve flared bell tips
+            let mark = NSBezierPath()
+            mark.move(to: NSPoint(x: cx, y: 13.5))
+            mark.curve(to: NSPoint(x: 10.3, y: 7.4),
+                       controlPoint1: NSPoint(x: 9.5, y: 13.5),
+                       controlPoint2: NSPoint(x: 9.9, y: 9.6))
+            mark.curve(to: NSPoint(x: 13.1, y: 2.3),
+                       controlPoint1: NSPoint(x: 10.8, y: 5.1),
+                       controlPoint2: NSPoint(x: 12.1, y: 3.1))
+            mark.curve(to: NSPoint(x: 12.0, y: 1.8),
+                       controlPoint1: NSPoint(x: 13.3, y: 1.9),
+                       controlPoint2: NSPoint(x: 12.6, y: 1.6))
+            mark.curve(to: NSPoint(x: cx, y: 6.4),
+                       controlPoint1: NSPoint(x: 10.4, y: 2.6),
+                       controlPoint2: NSPoint(x: 9.5, y: 6.4))
+            mark.curve(to: NSPoint(x: 3.0, y: 1.8),
+                       controlPoint1: NSPoint(x: 5.5, y: 6.4),
+                       controlPoint2: NSPoint(x: 4.6, y: 2.6))
+            mark.curve(to: NSPoint(x: 1.9, y: 2.3),
+                       controlPoint1: NSPoint(x: 2.4, y: 1.6),
+                       controlPoint2: NSPoint(x: 1.7, y: 1.9))
+            mark.curve(to: NSPoint(x: 4.7, y: 7.4),
+                       controlPoint1: NSPoint(x: 2.9, y: 3.1),
+                       controlPoint2: NSPoint(x: 4.2, y: 5.1))
+            mark.curve(to: NSPoint(x: cx, y: 13.5),
+                       controlPoint1: NSPoint(x: 5.1, y: 9.6),
+                       controlPoint2: NSPoint(x: 5.5, y: 13.5))
+            mark.close()
+            mark.fill()
         case .workBuddy:
-            // WorkBuddy terminal badge mark
-            let box = NSBezierPath(roundedRect: NSRect(x: 1.6, y: 2.3, width: 11.8, height: 10.4), xRadius: 2.3, yRadius: 2.3)
-            box.lineWidth = 1.35
-            box.stroke()
-            let prompt = NSBezierPath()
-            prompt.lineWidth = 1.35
-            prompt.lineCapStyle = .round
-            prompt.lineJoinStyle = .round
-            prompt.move(to: NSPoint(x: 4.3, y: 9.6))
-            prompt.line(to: NSPoint(x: 6.7, y: 7.5))
-            prompt.line(to: NSPoint(x: 4.3, y: 5.4))
-            prompt.move(to: NSPoint(x: 7.9, y: 5.5))
-            prompt.line(to: NSPoint(x: 10.7, y: 5.5))
-            prompt.stroke()
+            // Official WorkBuddy silhouette: rounded square with tilted cat-eared bot peeking from bottom-right
+            NSGraphicsContext.saveGraphicsState()
+            let squircle = NSBezierPath(roundedRect: NSRect(x: 1.2, y: 1.2, width: 12.6, height: 12.6), xRadius: 3.2, yRadius: 3.2)
+            squircle.addClip()
+            NSColor.black.setFill()
+            squircle.fill()
+
+            // Transform into tilted bot coordinates centered near bottom-right
+            let t = NSAffineTransform()
+            t.translateX(by: 9.4, yBy: 4.8)
+            t.rotate(byDegrees: 28)
+            t.concat()
+
+            // Carve out the cat-eared head silhouette (transparent gap)
+            NSGraphicsContext.current?.compositingOperation = .clear
+            let headCutout = NSBezierPath()
+            headCutout.move(to: NSPoint(x: -6.8, y: -5.0))
+            headCutout.line(to: NSPoint(x: -5.8, y: 2.2))
+            // Left cat ear
+            headCutout.line(to: NSPoint(x: -5.2, y: 5.4))
+            headCutout.curve(to: NSPoint(x: -2.4, y: 4.1),
+                             controlPoint1: NSPoint(x: -4.2, y: 5.2),
+                             controlPoint2: NSPoint(x: -3.2, y: 4.5))
+            // Forehead bridge
+            headCutout.curve(to: NSPoint(x: 2.2, y: 4.1),
+                             controlPoint1: NSPoint(x: -0.9, y: 4.4),
+                             controlPoint2: NSPoint(x: 0.7, y: 4.4))
+            // Right cat ear
+            headCutout.curve(to: NSPoint(x: 4.9, y: 5.6),
+                             controlPoint1: NSPoint(x: 3.1, y: 4.6),
+                             controlPoint2: NSPoint(x: 4.2, y: 5.4))
+            headCutout.line(to: NSPoint(x: 5.8, y: 1.8))
+            headCutout.line(to: NSPoint(x: 6.8, y: -5.0))
+            headCutout.close()
+            headCutout.fill()
+
+            // Fill back the rounded face/visor inside the cutout
+            NSGraphicsContext.current?.compositingOperation = .sourceOver
+            NSColor.black.setFill()
+            let visor = NSBezierPath(roundedRect: NSRect(x: -4.4, y: -3.6, width: 8.8, height: 6.0), xRadius: 2.3, yRadius: 2.3)
+            visor.fill()
+
+            // Carve out the two cute vertical pill eyes
+            NSGraphicsContext.current?.compositingOperation = .clear
+            NSBezierPath(roundedRect: NSRect(x: -2.35, y: -1.1, width: 1.45, height: 2.7), xRadius: 0.72, yRadius: 0.72).fill()
+            NSBezierPath(roundedRect: NSRect(x: 0.90, y: -1.1, width: 1.45, height: 2.7), xRadius: 0.72, yRadius: 0.72).fill()
+            NSGraphicsContext.restoreGraphicsState()
         }
         return true
     }
@@ -761,26 +1138,23 @@ func providerStatusBarIcon(for provider: QuotaProvider) -> NSImage {
 }
 
 func colabQuotaRow(_ colab: ColabQuota, stale: Bool) -> NSView {
-    let view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 88))
-    let card = CardSurface(frame: NSRect(x: 12, y: 4, width: 296, height: 80))
+    let view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 90))
+    let card = CardSurface(frame: NSRect(x: 12, y: 4, width: 296, height: 82), cornerRadius: 14)
     view.addSubview(card)
-    let title = label("算力单元余额", frame: NSRect(x: 26, y: 58, width: 130, height: 18), weight: .medium)
-    let value = label(colab.balanceText, frame: NSRect(x: 158, y: 49, width: 136, height: 28), size: 20, weight: .semibold)
-    value.font = .monospacedDigitSystemFont(ofSize: 20, weight: .semibold)
+    let title = centeredLabel("算力单元余额", frame: NSRect(x: 26, y: 58, width: 130, height: 18), weight: .semibold)
+    let value = centeredLabel(colab.balanceText, frame: NSRect(x: 158, y: 52, width: 136, height: 26), size: 20, weight: .bold)
+    value.font = .monospacedDigitSystemFont(ofSize: 20, weight: .bold)
     value.alignment = .right
-    value.textColor = stale ? .secondaryLabelColor : colab.remainingPercent <= 10 ? .systemRed : .labelColor
+    value.textColor = stale ? .secondaryLabelColor : colab.remainingPercent <= 15 ? quotaConsumptionColor(remaining: Double(colab.remainingPercent), stale: false) : .labelColor
     value.setAccessibilityLabel("Colab 算力单元剩余 \(colab.balanceText)")
+    let dotColor = quotaConsumptionColor(remaining: Double(colab.remainingPercent), stale: stale)
+    let dot = StatusDotView(frame: NSRect(x: 26, y: 45, width: 6, height: 6), color: dotColor)
     let subText = stale ? "上次结果" : "剩余 \(colab.remainingPercent)%（基准 \(Int(colab.baselineUnits)) CU）"
-    let remaining = label(subText, frame: NSRect(x: 26, y: 40, width: 268, height: 16), size: 10, color: .secondaryLabelColor)
-    let bar = NSProgressIndicator(frame: NSRect(x: 26, y: 29, width: 268, height: 6))
-    bar.isIndeterminate = false
-    bar.minValue = 0
-    bar.maxValue = 100
-    bar.doubleValue = Double(colab.remainingPercent)
-    bar.style = .bar
+    let remaining = centeredLabel(subText, frame: NSRect(x: 36, y: 41, width: 258, height: 14), size: 10.5, color: .secondaryLabelColor)
+    let bar = GlassProgressBar(frame: NSRect(x: 26, y: 27, width: 268, height: 8), progress: Double(colab.remainingPercent), stale: stale)
     bar.setAccessibilityLabel("Colab 算力单元剩余百分比")
-    let footer = label("\(colab.rateText) · 活跃实例 \(colab.activeAssignments)", frame: NSRect(x: 26, y: 9, width: 268, height: 16), size: 10, color: .secondaryLabelColor)
-    [title, value, remaining, bar, footer].forEach { view.addSubview($0) }
+    let footer = centeredLabel("\(colab.rateText) · 活跃实例 \(colab.activeAssignments)", frame: NSRect(x: 26, y: 9, width: 268, height: 14), size: 10.5, color: .secondaryLabelColor)
+    [title, value, dot, remaining, bar, footer].forEach { view.addSubview($0) }
     return view
 }
 
@@ -955,9 +1329,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         if activeProvider != .workBuddy, workBuddyEnabled { refreshWorkBuddy(autoClaim: true) }
     }
 
-    @objc func selectProviderSegment(_ sender: NSSegmentedControl) {
+    @objc func selectProviderSegment(_ sender: AnyObject) {
         let providers = availableProviders
-        let index = sender.selectedSegment
+        let index: Int
+        if let tabBar = sender as? GlassTabBar { index = tabBar.selectedSegment }
+        else if let seg = sender as? NSSegmentedControl { index = seg.selectedSegment }
+        else { return }
         guard index >= 0, index < providers.count else { return }
         selectProvider(providers[index])
     }
@@ -1995,6 +2372,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         alert.runModal()
     }
 
+    @objc func selectDateRangePreset(_ sender: NSButton) {
+        let now = Date()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let start: Date
+        switch sender.tag {
+        case 7: start = calendar.date(byAdding: .day, value: -6, to: now) ?? now
+        case 30: start = calendar.date(byAdding: .day, value: -29, to: now) ?? now
+        default: start = calendar.dateInterval(of: .month, for: now)?.start ?? now
+        }
+        tokenStartPicker?.maxDate = now
+        tokenEndPicker?.maxDate = now
+        tokenStartPicker?.dateValue = start
+        tokenEndPicker?.dateValue = now
+    }
+
     @objc func showTokenDateRange() {
         if let window = tokenDateWindow {
             tokenStartPicker?.maxDate = Date()
@@ -2003,25 +2396,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 252),
+        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 420, height: 292),
                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "按日期查询用量"
         window.isReleasedWhenClosed = false
         window.center()
+        applyGlassBackdrop(to: window)
         guard let content = window.contentView else { return }
-        content.addSubview(label("查询历史用量", frame: NSRect(x: 24, y: 202, width: 352, height: 27), size: 21, weight: .semibold))
-        content.addSubview(label("选择日期范围，查看费用与 Token 明细。", frame: NSRect(x: 24, y: 178, width: 352, height: 18), size: 12, color: .secondaryLabelColor))
-        content.addSubview(CardSurface(frame: NSRect(x: 24, y: 68, width: 352, height: 98)))
+        content.addSubview(glassIconBadge("calendar", frame: NSRect(x: 24, y: 230, width: 38, height: 38)))
+        content.addSubview(centeredLabel("查询历史用量", frame: NSRect(x: 74, y: 247, width: 322, height: 24), size: 19, weight: .bold))
+        content.addSubview(centeredLabel("选择起止日期，汇总区间费用与输出速率", frame: NSRect(x: 74, y: 229, width: 322, height: 16), size: 11.5, color: .secondaryLabelColor))
+
+        // Quick-select preset pills
+        let presets: [(String, Int)] = [("近 7 天", 7), ("近 30 天", 30), ("本月", 0)]
+        for (i, preset) in presets.enumerated() {
+            let btn = NSButton(title: preset.0, target: self, action: #selector(selectDateRangePreset(_:)))
+            btn.tag = preset.1
+            btn.bezelStyle = .recessed
+            btn.setButtonType(.momentaryPushIn)
+            btn.font = .systemFont(ofSize: 11.5, weight: .medium)
+            btn.frame = NSRect(x: 24 + CGFloat(i) * 80, y: 186, width: 72, height: 24)
+            content.addSubview(btn)
+        }
+
+        content.addSubview(CardSurface(frame: NSRect(x: 24, y: 74, width: 372, height: 98), cornerRadius: 14))
+        let divider = NSBox(frame: NSRect(x: 40, y: 122.5, width: 340, height: 1))
+        divider.boxType = .separator
+        content.addSubview(divider)
+
         let now = Date()
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
-        let start = tokenUsageRange?.start ?? quota?.weeklyRange(now: now)?.start ?? calendar.startOfDay(for: now)
-        let end = tokenUsageRange?.end.addingTimeInterval(-1) ?? now
+        let activeRange = activeProvider == .antigravity ? antigravityTokenUsageRange : tokenUsageRange
+        let activeWeek = activeProvider == .antigravity ? antigravityQuota?.weeklyRange(now: now) : quota?.weeklyRange(now: now)
+        let start = activeRange?.start ?? activeWeek?.start ?? calendar.startOfDay(for: now)
+        let end = activeRange?.end.addingTimeInterval(-1) ?? now
         for (index, name) in ["开始日期", "结束日期"].enumerated() {
-            let y = CGFloat(128 - index * 40)
-            let label = NSTextField(labelWithString: name)
-            label.frame = NSRect(x: 40, y: y, width: 74, height: 22)
-            let picker = NSDatePicker(frame: NSRect(x: 132, y: y - 2, width: 226, height: 26))
+            let rowY = CGFloat(134 - index * 48)
+            let rowLabel = centeredLabel(name, frame: NSRect(x: 40, y: rowY, width: 88, height: 26), size: 13, weight: .medium)
+            let picker = NSDatePicker(frame: NSRect(x: 144, y: rowY, width: 236, height: 26))
             picker.datePickerStyle = .textFieldAndStepper
             picker.datePickerElements = .yearMonthDay
             picker.calendar = calendar
@@ -2029,21 +2442,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             picker.maxDate = now
             picker.dateValue = index == 0 ? start : end
             picker.setAccessibilityLabel(name)
-            content.addSubview(label)
+            content.addSubview(rowLabel)
             content.addSubview(picker)
             if index == 0 { tokenStartPicker = picker } else { tokenEndPicker = picker }
         }
-        let hint = NSTextField(labelWithString: "包含开始和结束当天")
-        hint.font = .systemFont(ofSize: 11)
-        hint.textColor = .secondaryLabelColor
-        hint.frame = NSRect(x: 24, y: 25, width: 170, height: 18)
+        let hint = centeredLabel("包含首尾两天 · 按当前时区统计", frame: NSRect(x: 24, y: 26, width: 204, height: 18), size: 11, color: .secondaryLabelColor)
         let cancel = NSButton(title: "取消", target: window, action: #selector(NSWindow.performClose(_:)))
-        cancel.frame = NSRect(x: 208, y: 19, width: 76, height: 30)
+        cancel.frame = NSRect(x: 236, y: 20, width: 74, height: 30)
         let query = NSButton(title: "查询", target: self, action: #selector(applyTokenDateRange))
-        query.frame = NSRect(x: 296, y: 19, width: 80, height: 30)
+        query.frame = NSRect(x: 318, y: 20, width: 78, height: 30)
         cancel.bezelStyle = .rounded
         cancel.keyEquivalent = "\u{1b}"
         query.bezelStyle = .rounded
+        query.bezelColor = .controlAccentColor
         query.keyEquivalent = "\r"
         [hint, cancel, query].forEach { content.addSubview($0) }
         tokenDateWindow = window
@@ -2122,8 +2533,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         window.title = "Codex Helper 设置"
         window.isReleasedWhenClosed = false
         window.center()
+        applyGlassBackdrop(to: window)
         guard let content = window.contentView else { return }
-        content.addSubview(symbol("slider.horizontal.3", frame: NSRect(x: 24, y: 627, width: 38, height: 38)))
+        content.addSubview(glassIconBadge("slider.horizontal.3", frame: NSRect(x: 24, y: 627, width: 38, height: 38)))
         content.addSubview(label("偏好设置", frame: NSRect(x: 76, y: 644, width: 360, height: 29), size: 23, weight: .semibold))
         content.addSubview(label("按你的工作方式，配置 Helper。", frame: NSRect(x: 76, y: 622, width: 360, height: 18), size: 12, color: .secondaryLabelColor))
         content.addSubview(label("集成服务", frame: NSRect(x: 26, y: 582, width: 410, height: 20), size: 12, weight: .semibold, color: .secondaryLabelColor))
@@ -2219,6 +2631,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         let save = NSButton(title: "保存设置", target: self, action: #selector(saveSettings))
         save.frame = NSRect(x: 334, y: 24, width: 102, height: 32)
         save.bezelStyle = .rounded
+        save.bezelColor = .controlAccentColor
         save.keyEquivalent = "\r"
         settingsSaveButton = save
         content.addSubview(save)
