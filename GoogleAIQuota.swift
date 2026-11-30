@@ -1310,6 +1310,9 @@ enum GoogleAIQuotaSelfTest {
         """
         let multipartQuota = try GeminiQuotaReader.parseGeminiWebUsageJSON(Data(multipartRelay.utf8))
         precondition(multipartQuota.statusBarTitle == "5h: 70%\n1w: 91%")
+
+        // 9. Antigravity local SQLite + Protobuf token usage & USD pricing
+        try AntigravityTokenUsageReader.selfTest()
     }
 }
 

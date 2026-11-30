@@ -226,9 +226,17 @@ struct UICheck {
         precondition(delegate.status.menu!.items.contains { $0.title == "打开 Gemini 用量页" })
         precondition(!delegate.status.menu!.items.contains { $0.title.contains("刷新 Gemini") })
         precondition(!delegate.status.menu!.items.contains { $0.title.contains("Colab") })
+        var agyPeriod = CodexTokenUsagePeriod(name: "今日", interval: DateInterval(start: now.addingTimeInterval(-3600), duration: 7200))
+        let agyGroup = CodexTokenUsageGroup(model: "gemini-3.1-pro", tier: .standard)
+        let agyAmounts = CodexTokenAmounts(input: 150_000, cached: 50_000, cacheWrite: 0, output: 10_000, reasoning: 4_000)
+        agyPeriod.models[agyGroup] = agyAmounts
+        agyPeriod.costs[agyGroup] = AntigravityPricing.breakdown(model: "gemini-3.1-pro", amounts: agyAmounts)
+        delegate.setAntigravityUsageForUICheck(CodexTokenUsageSnapshot(periods: [agyPeriod], updated: now, timeZone: "Asia/Shanghai", unreadableFiles: 0, skippedEvents: 0))
         delegate.selectProvider(.antigravity)
         precondition(delegate.status.button?.attributedTitle.string == "5h: 45%\n1w: 60%",
                      "Switching to Antigravity must show tightest 5h/1w windows in status bar")
+        precondition(delegate.status.menu!.items.contains { $0.title == "费用估算 · USD" })
+        precondition(delegate.status.menu!.items.contains { $0.title.hasPrefix("今日 · $0.33") })
         precondition(!delegate.status.menu!.items.contains { $0.title.contains("刷新 Antigravity") })
         precondition(!delegate.status.menu!.items.contains { $0.title.contains("Colab") })
         delegate.selectProvider(.colab)

@@ -12,6 +12,10 @@ extension AppDelegate {
         tokenUsage = snapshot
         tokenUsageRange = range
     }
+    func setAntigravityUsageForUICheck(_ snapshot: CodexTokenUsageSnapshot, range: DateInterval? = nil) {
+        antigravityTokenUsage = snapshot
+        antigravityTokenUsageRange = range
+    }
 }
 '''
 Path('.build/ui-check/Views.swift').write_text(source)
@@ -19,6 +23,6 @@ PY
 swiftc -swift-version 5 -target arm64-apple-macosx15.0 -module-cache-path .build/swift-cache \
   -F Vendor/Sparkle -framework AppKit -framework Network -framework Security -framework Sparkle -lsqlite3 \
   -Xlinker -rpath -Xlinker "$(pwd)/Vendor/Sparkle" \
-  .build/ui-check/Views.swift Tests/UI.swift GoogleAIQuota.swift CodexQuotaHistory.swift CodexTokenUsage.swift CodexUsageSync.swift CodexResponseTiming.swift CodexBackgroundUsage.swift \
+  .build/ui-check/Views.swift Tests/UI.swift GoogleAIQuota.swift AntigravityTokenUsage.swift CodexQuotaHistory.swift CodexTokenUsage.swift CodexUsageSync.swift CodexResponseTiming.swift CodexBackgroundUsage.swift \
   WorkBuddyAccountPool.swift WorkBuddyClient.swift WorkBuddyProxy.swift WorkBuddyMessages.swift ProxyDebugLog.swift -o .build/ui-check/check-ui
 .build/ui-check/check-ui

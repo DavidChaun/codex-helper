@@ -736,6 +736,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     private var tokenUsageError: String?
     private var tokenUsageBusy = false
     private var tokenUsageRange: DateInterval?
+    private let antigravityUsageReader = AntigravityTokenUsageReader()
+    private let antigravityUsageQueue = DispatchQueue(label: "local.codex.helper.antigravity-usage", qos: .utility)
+    var antigravityTokenUsage: CodexTokenUsageSnapshot?
+    var antigravityTokenUsageError: String?
+    var antigravityTokenUsageBusy = false
+    var antigravityTokenUsageRange: DateInterval?
     private var tokenDateWindow: NSWindow?
     private var tokenStartPicker: NSDatePicker?
     private var tokenEndPicker: NSDatePicker?
@@ -878,6 +884,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             if geminiQuota == nil { refreshGemini() }
         case .antigravity:
             if antigravityQuota == nil { refreshAntigravity() }
+            refreshAntigravityTokenUsage()
         case .colab:
             if colabEnabled, colabQuota == nil { refreshColab() }
         case .workBuddy:
@@ -923,6 +930,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     }
 
     @objc func refreshAntigravity() {
+        refreshAntigravityTokenUsage()
         guard !antigravityRefreshing else { return }
         antigravityRefreshing = true
         render()
@@ -935,8 +943,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                     self.antigravityQuota = value
                     self.antigravityUpdated = Date()
                     self.antigravityError = nil
+                    self.refreshAntigravityTokenUsage()
                 case .failure(let failure):
                     self.antigravityError = failure.localizedDescription
+                }
+                self.render()
+            }
+        }
+    }
+
+    private func refreshAntigravityTokenUsage() {
+        guard !antigravityTokenUsageBusy else { return }
+        antigravityTokenUsageBusy = true
+        let requestedRange = antigravityTokenUsageRange
+        let requestedWeek = antigravityQuota?.weeklyRange()
+        antigravityUsageQueue.async {
+            let result = Result {
+                try self.antigravityUsageReader.read(weeklyRange: requestedWeek, range: requestedRange)
+            }
+            DispatchQueue.main.async {
+                self.antigravityTokenUsageBusy = false
+                guard self.antigravityTokenUsageRange == requestedRange,
+                      self.antigravityQuota?.weeklyRange() == requestedWeek else {
+                    self.refreshAntigravityTokenUsage()
+                    return
+                }
+                switch result {
+                case .success(let value):
+                    self.antigravityTokenUsage = value
+                    self.antigravityTokenUsageError = nil
+                case .failure(let error):
+                    self.antigravityTokenUsageError = error.localizedDescription
                 }
                 self.render()
             }
@@ -1248,6 +1285,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 menu.addItem(.separator())
             }
         }
+    if activeProvider == .antigravity {
+        section("费用估算 · USD")
+        if let agyUsage = antigravityTokenUsage {
+            for period in agyUsage.periods {
+                if period.name == "当前周额度", period.interval != antigravityQuota?.weeklyRange() { continue }
+                guard CodexTokenPricing.dollars(period.estimatedUSD) != "$0.00" else { continue }
+                let amount = CodexTokenPricing.dollars(period.estimatedUSD)
+                let item = NSMenuItem(title: "\(period.name) · \(amount)", action: nil, keyEquivalent: "")
+                let title = NSMutableAttributedString(string: "\(period.name)   \(amount)")
+                title.addAttribute(.font, value: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold),
+                                   range: NSRange(location: title.length - (amount as NSString).length, length: (amount as NSString).length))
+                item.attributedTitle = title
+                let periodMenu = NSMenu()
+                periodMenu.autoenablesItems = false
+                for (group, amounts) in period.models.sorted(by: {
+                    let left = period.costs[$0.key]?.total ?? 0, right = period.costs[$1.key]?.total ?? 0
+                    return left == right ? $0.key.model < $1.key.model : left > right
+                }) {
+                    let costs = period.costs[group] ?? CodexTokenCosts()
+                    let price = CodexTokenPricing.dollars(costs.total)
+                    let modelItem = NSMenuItem(title: "\(group.model) · \(price)", action: nil, keyEquivalent: "")
+                    let details = NSMenu()
+                    details.autoenablesItems = false
+                    for text in costs.rows(amounts: amounts) + ["缓存已计入输入", "推理已计入输出"] {
+                        let row = NSMenuItem(title: text, action: nil, keyEquivalent: "")
+                        row.isEnabled = false
+                        details.addItem(row)
+                    }
+                    modelItem.submenu = details
+                    periodMenu.addItem(modelItem)
+                }
+                if periodMenu.items.isEmpty {
+                    let empty = NSMenuItem(title: "暂无可展示的计价模型", action: nil, keyEquivalent: "")
+                    empty.isEnabled = false
+                    periodMenu.addItem(empty)
+                }
+                item.submenu = periodMenu
+                periodMenu.addItem(.separator())
+                var intervalText = "\(period.interval.start.formatted(date: .numeric, time: .shortened)) 至 \(period.interval.end.formatted(date: .numeric, time: .shortened))\n时区：\(agyUsage.timeZone)"
+                if period.isDateQuery, let range = antigravityTokenUsageRange {
+                    let end = range.end.addingTimeInterval(-1)
+                    intervalText = "\(range.start.formatted(date: .numeric, time: .omitted)) 至 \(end.formatted(date: .numeric, time: .omitted))（含首尾当天）\n时区：\(agyUsage.timeZone)"
+                }
+                info(intervalText, in: periodMenu)
+                menu.addItem(item)
+            }
+            if agyUsage.periods.allSatisfy({ CodexTokenPricing.dollars($0.estimatedUSD) == "$0.00" }) { info("暂无可展示的计价用量") }
+            info("更新于 \(agyUsage.updated.formatted(date: .omitted, time: .standard))")
+            if agyUsage.unreadableFiles > 0 { info("⚠ \(agyUsage.unreadableFiles) 个会话库未能读取，统计可能不完整") }
+            if agyUsage.skippedEvents > 0 { info("⚠ \(agyUsage.skippedEvents) 条记录缺失或异常，已跳过") }
+            for warning in agyUsage.usageWarnings { info("⚠ " + warning) }
+        } else if antigravityTokenUsageError == nil {
+            info(antigravityTokenUsageBusy ? "正在计算本地用量…" : "暂无本地用量数据")
+        }
+        if let agyErr = antigravityTokenUsageError {
+            info("⚠ Token 统计：" + agyErr + (antigravityTokenUsage == nil ? "" : "（保留上次结果）"))
+        }
+        let dateQuery = NSMenuItem(title: "按日期区间查询…", action: #selector(showTokenDateRange), keyEquivalent: "")
+        dateQuery.target = self
+        menu.addItem(dateQuery)
+        if antigravityTokenUsageRange != nil {
+            let clearQuery = NSMenuItem(title: "清除日期查询", action: #selector(clearTokenDateRange), keyEquivalent: "")
+            clearQuery.target = self
+            menu.addItem(clearQuery)
+        }
+        menu.addItem(.separator())
+    }
     if activeProvider == .codex {
         section("费用估算 · USD")
         if let tokenUsage {
@@ -1505,6 +1609,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         case .gemini:
             if !geminiRefreshing { refreshGemini() }
         case .antigravity:
+            refreshAntigravityTokenUsage()
             if !antigravityRefreshing { refreshAntigravity() }
         case .colab:
             if colabEnabled, !colabRefreshing { refreshColab() }
@@ -1820,8 +1925,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
 
     @objc func applyTokenDateRange() {
         guard let start = tokenStartPicker?.dateValue, let end = tokenEndPicker?.dateValue else { return }
+        let range: DateInterval
         do {
-            tokenUsageRange = try CodexTokenUsageReader.dateRange(from: start, through: end)
+            range = try CodexTokenUsageReader.dateRange(from: start, through: end)
         } catch {
             let alert = NSAlert()
             alert.messageText = "日期区间无效"
@@ -1829,10 +1935,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             alert.runModal()
             return
         }
-        tokenUsage = nil
-        tokenUsageError = nil
         tokenDateWindow?.close()
-        refreshTokenUsage()
+        if activeProvider == .antigravity {
+            antigravityTokenUsageRange = range
+            antigravityTokenUsage = nil
+            antigravityTokenUsageError = nil
+            refreshAntigravityTokenUsage()
+        } else {
+            tokenUsageRange = range
+            tokenUsage = nil
+            tokenUsageError = nil
+            refreshTokenUsage()
+        }
         render()
     }
 
@@ -1844,10 +1958,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     }
 
     @objc func clearTokenDateRange() {
-        tokenUsageRange = nil
-        tokenUsage?.periods.removeAll { $0.isDateQuery }
-        tokenUsageError = nil
-        if tokenUsage == nil { refreshTokenUsage() }
+        if activeProvider == .antigravity {
+            antigravityTokenUsageRange = nil
+            antigravityTokenUsage?.periods.removeAll { $0.isDateQuery }
+            antigravityTokenUsageError = nil
+            if antigravityTokenUsage == nil { refreshAntigravityTokenUsage() }
+        } else {
+            tokenUsageRange = nil
+            tokenUsage?.periods.removeAll { $0.isDateQuery }
+            tokenUsageError = nil
+            if tokenUsage == nil { refreshTokenUsage() }
+        }
         render()
     }
 
@@ -2242,6 +2363,19 @@ if CommandLine.arguments.contains("--self-test") {
     try ProxyDebugLog.selfTest()
     try GoogleAIQuotaSelfTest.run()
     print("PASS: 配额解析、Google AI Pro（Gemini / Antigravity / Colab）、本地 Token 统计、账号限流识别、WorkBuddy Chat 转发与 T3 Code 导入")
+} else if CommandLine.arguments.contains("--check-antigravity-usage") {
+    let quota = try? AntigravityQuotaReader.readQuota()
+    let snapshot = try AntigravityTokenUsageReader().read(weeklyRange: quota?.weeklyRange())
+    print("Antigravity 本机 Token 用量 · \(snapshot.timeZone)")
+    for warning in snapshot.usageWarnings { print("⚠ " + warning) }
+    for period in snapshot.periods {
+        print("\(period.name)：\(CodexTokenPricing.dollars(period.estimatedUSD))；\(try period.total.total) tokens")
+        for (group, amounts) in period.models.sorted(by: { $0.key.model < $1.key.model }) {
+            let costs = period.costs[group] ?? CodexTokenCosts()
+            print("  \(group.model)：\(CodexTokenPricing.dollars(costs.total))；" + costs.rows(amounts: amounts).joined(separator: "；"))
+        }
+    }
+    print("读取失败：\(snapshot.unreadableFiles)；跳过异常或缺失记录：\(snapshot.skippedEvents)")
 } else if CommandLine.arguments.contains("--check-google") {
     let cookie = UserDefaults.standard.string(forKey: "googleCookie")
     do { print("Gemini：\(try GeminiQuotaReader.readQuota(cookieHeader: cookie).title)") }
