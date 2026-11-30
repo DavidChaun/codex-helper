@@ -3,6 +3,26 @@
     <channel>
         <title>Codex Helper</title>
         <item>
+            <title>1.12.3</title>
+            <pubDate>Mon, 30 Nov 2026 14:58:04 +0800</pubDate>
+            <link>https://github.com/DavidChaun/codex-helper/releases/tag/v1.12.3</link>
+            <sparkle:version>77</sparkle:version>
+            <sparkle:shortVersionString>1.12.3</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[# Codex Helper 1.12.3
+
+- **毛玻璃视觉升级**：菜单额度卡片改用通透半透明磨砂层与顶部高光描边，设置窗口与日期查询面板启用原生毛玻璃背景，视觉更轻盈。
+- **标签切换过渡动画**：顶部服务切换栏加入平滑滑动的毛玻璃胶囊指示器，切换 Codex / Gemini / Antigravity / Colab / WorkBuddy 时呈现流畅过渡效果。
+- **额度进度条渐变色阶**：进度条与状态指示点在余量充足时显示柔和浅绿色，随额度消耗平滑过渡至暖橙与红色，剩余状态更直观。
+- **排版对齐与日期查询重构**：修复 `AI Pro` / `ProLite` 等胶囊徽标和卡片行内文字的垂直居中对齐；重构「按日期查询用量」窗口，新增「近 7 天 / 近 30 天 / 本月」快捷预设。
+- **状态栏本家风格图标**：按原生菜单栏风格重绘 Antigravity 弧形外撇轮廓与 WorkBuddy 圆角方块猫耳机器人剪影，自动适配深浅色状态栏。
+
+支持 Apple Silicon（M 系列）Mac，macOS 15 或以上。
+]]></description>
+            <enclosure url="https://github.com/DavidChaun/codex-helper/releases/download/v1.12.3/Codex-Helper-Swift-1.12.3.zip" length="2915437" type="application/octet-stream" sparkle:edSignature="3o4aW/4O3k/JhElLxvcAEGgsu6lNX1NsJ06TUMpUoMABYZPEEohKREeUfzBGXWZbPsiR+0SjWtEqRO2/SBoODg=="/>
+        </item>
+        <item>
             <title>1.12.2</title>
             <pubDate>Mon, 30 Nov 2026 14:18:03 +0800</pubDate>
             <link>https://github.com/DavidChaun/codex-helper/releases/tag/v1.12.2</link>
