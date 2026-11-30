@@ -3,6 +3,24 @@
     <channel>
         <title>Codex Helper</title>
         <item>
+            <title>1.12.4</title>
+            <pubDate>Mon, 30 Nov 2026 18:10:17 +0800</pubDate>
+            <link>https://github.com/DavidChaun/codex-helper/releases/tag/v1.12.4</link>
+            <sparkle:version>78</sparkle:version>
+            <sparkle:shortVersionString>1.12.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[# Codex Helper 1.12.4
+
+- **Antigravity 状态栏分组盯选**：在 Antigravity 菜单费用区上方新增 **Show Gemini in Bar**（默认）与 **Show Claude and GPT in Bar** 勾选项，状态栏只显示所选分组的 `5h / 1w` 剩余额度并持久化记忆，不再混取两组最小值。
+- **零服务端实时额度面板**：在 Codex 与 Antigravity 菜单「当前周额度」下方新增 **「额度面板…」**，点击直接在默认浏览器打开本地离线可视化看板（固定复用单份 `index.html` + `data.js`，不启端口、不产生多余快照，随应用后台刷新自动无刷新更新）。展示总费用、总 Token、缓存命中率、加权 `tok/s avg`、实时额度条、模型费用环形占比、每日消耗趋势柱状图、Token 结构堆叠图、输出速率对比及可排序完整明细表。
+- **菜单排版与精简**：移除费用区冗余警告与诊断提示；主菜单勾选项改至右侧显示以消除左侧勾选槽缩进，金额列与左侧文字统一齐平且严格贴合 `320pt` 卡片宽度。
+
+支持 Apple Silicon（M 系列）Mac，macOS 15 或以上。
+]]></description>
+            <enclosure url="https://github.com/DavidChaun/codex-helper/releases/download/v1.12.4/Codex-Helper-Swift-1.12.4.zip" length="2965899" type="application/octet-stream" sparkle:edSignature="mseUL70t4s0bSXH6S6Fse8fxnBFUdjuy6TJU2CMgbbpJvubCFldQ/9BzM4xDZiEeHo2tLB8hYWUIC5UyEx7cBg=="/>
+        </item>
+        <item>
             <title>1.12.3</title>
             <pubDate>Mon, 30 Nov 2026 14:58:04 +0800</pubDate>
             <link>https://github.com/DavidChaun/codex-helper/releases/tag/v1.12.3</link>
