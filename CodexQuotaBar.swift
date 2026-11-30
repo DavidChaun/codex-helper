@@ -603,7 +603,11 @@ func quotaHeading(_ name: String, plan: String?) -> NSView {
     title.toolTip = name
     view.addSubview(title)
     if let plan {
-        let text = plan.replacingOccurrences(of: "_", with: "").lowercased() == "prolite" ? "ProLite" : plan.capitalized
+        let normalized = plan.replacingOccurrences(of: "_", with: "").lowercased()
+        let text: String
+        if normalized == "prolite" { text = "ProLite" }
+        else if plan.rangeOfCharacter(from: .uppercaseLetters) != nil { text = plan }
+        else { text = plan.capitalized }
         let badge = label(text, frame: NSRect(x: 222, y: 13, width: 84, height: 19), size: 12, weight: .semibold, color: .controlAccentColor)
         badge.alignment = .right
         badge.toolTip = text
@@ -641,6 +645,55 @@ func quotaRow(_ window: Window, stale: Bool) -> NSView {
     return view
 }
 
+func providerSwitcherView(selected: QuotaProvider, providers: [QuotaProvider], target: AnyObject, action: Selector) -> NSView {
+    let view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 38))
+    let labels = providers.map(\.displayName)
+    let control = NSSegmentedControl(labels: labels, trackingMode: .selectOne, target: target, action: action)
+    control.frame = NSRect(x: 8, y: 6, width: 304, height: 26)
+    control.segmentStyle = .rounded
+    let fontSize: CGFloat = providers.count >= 5 ? 10.5 : (providers.count == 4 ? 11.5 : 12.5)
+    let font = NSFont.systemFont(ofSize: fontSize, weight: .medium)
+    control.font = font
+    let totalWidth: CGFloat = 298
+    let rawWidths = labels.map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) + 12 }
+    let sumRaw = max(1, rawWidths.reduce(0, +))
+    let extra = max(0, totalWidth - sumRaw) / CGFloat(max(1, labels.count))
+    let scale = sumRaw > totalWidth ? totalWidth / sumRaw : 1.0
+    for (index, raw) in rawWidths.enumerated() {
+        control.setWidth(floor(raw * scale + extra), forSegment: index)
+    }
+    if let idx = providers.firstIndex(of: selected) {
+        control.selectedSegment = idx
+    }
+    control.setAccessibilityLabel("切换额度服务")
+    view.addSubview(control)
+    return view
+}
+
+func colabQuotaRow(_ colab: ColabQuota, stale: Bool) -> NSView {
+    let view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 88))
+    let card = CardSurface(frame: NSRect(x: 12, y: 4, width: 296, height: 80))
+    view.addSubview(card)
+    let title = label("算力单元余额", frame: NSRect(x: 26, y: 58, width: 130, height: 18), weight: .medium)
+    let value = label(colab.balanceText, frame: NSRect(x: 158, y: 49, width: 136, height: 28), size: 20, weight: .semibold)
+    value.font = .monospacedDigitSystemFont(ofSize: 20, weight: .semibold)
+    value.alignment = .right
+    value.textColor = stale ? .secondaryLabelColor : colab.remainingPercent <= 10 ? .systemRed : .labelColor
+    value.setAccessibilityLabel("Colab 算力单元剩余 \(colab.balanceText)")
+    let subText = stale ? "上次结果" : "剩余 \(colab.remainingPercent)%（基准 \(Int(colab.baselineUnits)) CU）"
+    let remaining = label(subText, frame: NSRect(x: 26, y: 40, width: 268, height: 16), size: 10, color: .secondaryLabelColor)
+    let bar = NSProgressIndicator(frame: NSRect(x: 26, y: 29, width: 268, height: 6))
+    bar.isIndeterminate = false
+    bar.minValue = 0
+    bar.maxValue = 100
+    bar.doubleValue = Double(colab.remainingPercent)
+    bar.style = .bar
+    bar.setAccessibilityLabel("Colab 算力单元剩余百分比")
+    let footer = label("\(colab.rateText) · 活跃实例 \(colab.activeAssignments)", frame: NSRect(x: 26, y: 9, width: 268, height: 16), size: 10, color: .secondaryLabelColor)
+    [title, value, remaining, bar, footer].forEach { view.addSubview($0) }
+    return view
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTextFieldDelegate, SPUUpdaterDelegate {
     lazy var updaterController = SPUStandardUpdaterController(startingUpdater: true,
                                                          updaterDelegate: self,
@@ -664,6 +717,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     var updated: Date?
     var error: String?
     var refreshing = false
+    var geminiQuota: Quota?
+    var geminiUpdated: Date?
+    var geminiError: String?
+    var geminiRefreshing = false
+    var antigravityQuota: Quota?
+    var antigravityUpdated: Date?
+    var antigravityError: String?
+    var antigravityRefreshing = false
+    var colabQuota: ColabQuota?
+    var colabUpdated: Date?
+    var colabError: String?
+    var colabRefreshing = false
     private let tokenUsageReader = CodexTokenUsageReader()
     private let tokenUsageQueue = DispatchQueue(label: "local.codex.helper.token-usage", qos: .utility)
     private lazy var usageSync = CodexUsageSync()
@@ -681,6 +746,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     var workBuddyEnabledButton: NSButton?
     var openCodexEnabledButton: NSButton?
     var usageCloudEnabledButton: NSButton?
+    var colabEnabledButton: NSButton?
+    var chromeCookieEnabledButton: NSButton?
+    var googleCookieField: NSTextField?
+    var colabBaselineField: NSTextField?
     var settingsSaveButton: NSButton?
     var ocxStatusText = "OpenCodex Checking…"
     var ocxStatusItem: NSMenuItem?
@@ -697,6 +766,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     private var menuTracking = false
     var featureDefaults = UserDefaults.standard
     let importQueue = DispatchQueue(label: "local.codex.helper.t3-import")
+    var availableProviders: [QuotaProvider] {
+        var list: [QuotaProvider] = [.codex, .gemini, .antigravity]
+        if colabEnabled { list.append(.colab) }
+        if workBuddyEnabled { list.append(.workBuddy) }
+        return list
+    }
+    var activeProvider: QuotaProvider {
+        get {
+            let saved = QuotaProvider(rawValue: featureDefaults.string(forKey: QuotaProvider.defaultsKey) ?? "") ?? .codex
+            if saved == .workBuddy, !workBuddyEnabled { return .codex }
+            if saved == .colab, !colabEnabled { return .codex }
+            return saved
+        }
+        set { featureDefaults.set(newValue.rawValue, forKey: QuotaProvider.defaultsKey) }
+    }
+    var colabEnabled: Bool {
+        (featureDefaults.object(forKey: "colabEnabled") as? Bool) ?? true
+    }
+    var chromeCookieEnabled: Bool {
+        (featureDefaults.object(forKey: "chromeCookieEnabled") as? Bool) ?? true
+    }
+    var googleCookie: String {
+        featureDefaults.string(forKey: "googleCookie") ?? ""
+    }
+    var colabBaselineUnits: Double {
+        let saved = featureDefaults.double(forKey: "colabBaselineUnits")
+        return saved <= 0 ? ColabQuotaReader.defaultBaselineUnits : min(10000, max(10, saved))
+    }
     var workBuddyEnabled: Bool {
         featureDefaults.bool(forKey: "workBuddyEnabled")
     }
@@ -730,7 +827,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         refreshOcxStatus()
         resetTimer()
         resetWorkBuddyTimer()
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refresh), name: NSWorkspace.didWakeNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshAll), name: NSWorkspace.didWakeNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(workBuddyWake), name: NSWorkspace.didWakeNotification, object: nil)
     }
 
@@ -750,8 +847,124 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     }
 
     @objc func refreshAll() {
-        refresh()
-        if workBuddyEnabled { refreshWorkBuddy(autoClaim: true) }
+        switch activeProvider {
+        case .codex: refresh()
+        case .gemini: refreshGemini()
+        case .antigravity: refreshAntigravity()
+        case .colab: if colabEnabled { refreshColab() }
+        case .workBuddy: if workBuddyEnabled { refreshWorkBuddy(autoClaim: true) }
+        }
+        if activeProvider != .workBuddy, workBuddyEnabled { refreshWorkBuddy(autoClaim: true) }
+    }
+
+    @objc func selectProviderSegment(_ sender: NSSegmentedControl) {
+        let providers = availableProviders
+        let index = sender.selectedSegment
+        guard index >= 0, index < providers.count else { return }
+        selectProvider(providers[index])
+    }
+
+    func selectProvider(_ provider: QuotaProvider) {
+        var target = provider
+        if target == .workBuddy, !workBuddyEnabled { target = .codex }
+        if target == .colab, !colabEnabled { target = .codex }
+        guard activeProvider != target else { return }
+        activeProvider = target
+        updateStatusBar()
+        switch target {
+        case .codex:
+            if quota == nil { refresh() }
+        case .gemini:
+            if geminiQuota == nil { refreshGemini() }
+        case .antigravity:
+            if antigravityQuota == nil { refreshAntigravity() }
+        case .colab:
+            if colabEnabled, colabQuota == nil { refreshColab() }
+        case .workBuddy:
+            if workBuddyEnabled, workBuddyState == nil { refreshWorkBuddy(autoClaim: true) }
+        }
+        if menuTracking, let menu = status?.menu {
+            DispatchQueue.main.async {
+                self.populateMenu(menu, keepFirstItem: true)
+                menu.update()
+            }
+        } else {
+            render()
+        }
+    }
+
+    @objc func openGeminiUsagePage() {
+        if let url = URL(string: GeminiQuotaReader.usagePageURL) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc func refreshGemini() {
+        guard !geminiRefreshing else { return }
+        geminiRefreshing = true
+        render()
+        let cookie = googleCookie
+        let useChrome = chromeCookieEnabled
+        DispatchQueue.global(qos: .utility).async {
+            let result = Result { try GeminiQuotaReader.readQuota(cookieHeader: cookie, allowChromeCookies: useChrome) }
+            DispatchQueue.main.async {
+                self.geminiRefreshing = false
+                switch result {
+                case .success(let value):
+                    self.geminiQuota = value
+                    self.geminiUpdated = Date()
+                    self.geminiError = nil
+                case .failure(let failure):
+                    self.geminiError = failure.localizedDescription
+                }
+                self.render()
+            }
+        }
+    }
+
+    @objc func refreshAntigravity() {
+        guard !antigravityRefreshing else { return }
+        antigravityRefreshing = true
+        render()
+        DispatchQueue.global(qos: .utility).async {
+            let result = Result { try AntigravityQuotaReader.readQuota() }
+            DispatchQueue.main.async {
+                self.antigravityRefreshing = false
+                switch result {
+                case .success(let value):
+                    self.antigravityQuota = value
+                    self.antigravityUpdated = Date()
+                    self.antigravityError = nil
+                case .failure(let failure):
+                    self.antigravityError = failure.localizedDescription
+                }
+                self.render()
+            }
+        }
+    }
+
+    @objc func refreshColab() {
+        guard colabEnabled, !colabRefreshing else { return }
+        colabRefreshing = true
+        render()
+        let cookie = googleCookie
+        let baseline = colabBaselineUnits
+        let useChrome = chromeCookieEnabled
+        DispatchQueue.global(qos: .utility).async {
+            let result = Result { try ColabQuotaReader.readQuota(cookieHeader: cookie, baselineUnits: baseline, allowChromeCookies: useChrome) }
+            DispatchQueue.main.async {
+                self.colabRefreshing = false
+                switch result {
+                case .success(let value):
+                    self.colabQuota = value
+                    self.colabUpdated = Date()
+                    self.colabError = nil
+                case .failure(let failure):
+                    self.colabError = failure.localizedDescription
+                }
+                self.render()
+            }
+        }
     }
 
     func resetWorkBuddyTimer() {
@@ -832,9 +1045,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         }
     }
 
-    func render() {
-        let stale = error != nil || (updated.map { Date().timeIntervalSince($0) > max(30, refreshInterval * 3) } ?? false)
-        let title = (stale ? "⚠ " : "") + (quota?.statusBarTitle ?? (refreshing ? "正在\n读取" : "额度\n不可用"))
+    private func activeQuotaState() -> (quota: Quota?, updated: Date?, error: String?, refreshing: Bool) {
+        switch activeProvider {
+        case .codex: return (quota, updated, error, refreshing)
+        case .gemini: return (geminiQuota, geminiUpdated, geminiError, geminiRefreshing)
+        case .antigravity: return (antigravityQuota, antigravityUpdated, antigravityError, antigravityRefreshing)
+        case .colab: return (nil, colabUpdated, colabError, colabRefreshing)
+        case .workBuddy: return (nil, nil, workBuddyError, workBuddyBusy)
+        }
+    }
+
+    func updateStatusBar() {
+        guard status != nil else { return }
+        let title: String
+        let toolTip: String
+        let accessibility: String
+        if activeProvider == .colab {
+            let stale = colabError != nil || (colabUpdated.map { Date().timeIntervalSince($0) > max(60, refreshInterval * 6) } ?? false)
+            let body: String
+            if let colabQuota {
+                let formatted = colabQuota.currentBalance.formatted(.number.precision(.fractionLength(0...1)))
+                body = "CU\n\(formatted)"
+                accessibility = "Google Colab 剩余算力单元 \(colabQuota.balanceText)"
+            } else {
+                body = colabRefreshing ? "正在\n读取" : "CU\n不可用"
+                accessibility = "Google Colab 算力单元暂不可用"
+            }
+            title = (stale ? "⚠ " : "") + body
+            toolTip = "Google Colab 剩余算力单元" + (stale ? "（上次数据，尚未更新）" : "")
+        } else if activeProvider == .workBuddy {
+            let stale = workBuddyError != nil
+            let body: String
+            if let remaining = workBuddyState?.remaining {
+                let formatted = remaining.formatted(.number.precision(.fractionLength(0...1)))
+                body = "WB\n\(formatted)"
+                accessibility = "WorkBuddy 剩余积分 \(formatted)"
+            } else {
+                body = workBuddyBusy ? "正在\n读取" : "积分\n不可用"
+                accessibility = "WorkBuddy 剩余积分暂不可用"
+            }
+            title = (stale ? "⚠ " : "") + body
+            toolTip = "WorkBuddy 剩余积分" + (stale ? "（上次数据，尚未更新）" : "")
+        } else {
+            let state = activeQuotaState()
+            let stale = state.error != nil || (state.updated.map { Date().timeIntervalSince($0) > max(30, refreshInterval * 3) } ?? false)
+            let barBody: String
+            if let activeQuota = state.quota {
+                barBody = activeProvider == .codex ? activeQuota.statusBarTitle : activeQuota.constrainedStatusBarTitle
+            } else {
+                barBody = state.refreshing ? "正在\n读取" : "额度\n不可用"
+            }
+            title = (stale ? "⚠ " : "") + barBody
+            let name = activeProvider.displayName
+            toolTip = "\(name) 剩余额度 · 点击查看重置时间" + (stale ? "（上次数据，尚未更新）" : "")
+            accessibility = "\(name) 剩余额度 " + (state.quota?.title ?? "暂不可用")
+        }
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.minimumLineHeight = 10
@@ -847,13 +1112,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         status.length = ceil(title.components(separatedBy: "\n").map { ($0 as NSString).size(withAttributes: attributes).width }.max() ?? 24) + 4
         status.button?.alignment = .center
         status.button?.attributedTitle = NSAttributedString(string: title, attributes: attributes)
-        status.button?.toolTip = "Codex 剩余额度 · 点击查看重置时间" + (stale ? "（上次数据，尚未更新）" : "")
-        status.button?.setAccessibilityLabel("Codex 剩余额度 " + (quota?.title ?? "暂不可用"))
-        if menuTracking { return }
+        status.button?.toolTip = toolTip
+        status.button?.setAccessibilityLabel(accessibility)
+    }
+
+    func render() {
+        updateStatusBar()
+        if menuTracking {
+            if let menu = status?.menu {
+                populateMenu(menu, keepFirstItem: true)
+                menu.update()
+            }
+            return
+        }
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self
         menu.minimumWidth = 320
+        populateMenu(menu, keepFirstItem: false)
+        status.menu = menu
+    }
+
+    private func populateMenu(_ menu: NSMenu, keepFirstItem: Bool) {
+        menu.minimumWidth = 320
+        if keepFirstItem {
+            while menu.items.count > 1 { menu.removeItem(at: menu.items.count - 1) }
+        } else {
+            menu.removeAllItems()
+            let switcherItem = NSMenuItem()
+            switcherItem.view = providerSwitcherView(selected: activeProvider, providers: availableProviders, target: self, action: #selector(selectProviderSegment(_:)))
+            menu.addItem(switcherItem)
+        }
+        let state = activeQuotaState()
+        let stale = state.error != nil || (state.updated.map { Date().timeIntervalSince($0) > max(30, refreshInterval * 3) } ?? false)
         @discardableResult func section(_ title: String) -> NSMenuItem {
             let item = NSMenuItem.sectionHeader(title: title)
             menu.addItem(item)
@@ -886,33 +1177,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             item.view = row
             return item
         }
+        func addColabSection() {
+            guard colabEnabled else { return }
+            let colabStale = colabError != nil || (colabUpdated.map { Date().timeIntervalSince($0) > max(60, refreshInterval * 6) } ?? false)
+            let heading = NSMenuItem()
+            heading.view = quotaHeading("Google Colab", plan: colabQuota?.subscriptionTier)
+            menu.addItem(heading)
+            if let colabQuota {
+                let cardItem = NSMenuItem()
+                cardItem.view = colabQuotaRow(colabQuota, stale: colabStale)
+                menu.addItem(cardItem)
+                if let colabError { info("⚠ " + colabError) }
+            } else if let colabError {
+                info("⚠ " + colabError)
+                installPrompt("点击复制 Colab CLI 安装命令", copyText: ColabQuotaReader.installCommand)
+            } else {
+                info(colabRefreshing ? "正在读取 Colab 算力余额…" : "暂无 Colab 算力数据")
+            }
+            menu.addItem(.separator())
+        }
+
         let codexInstalled = codexExecutable() != nil
         let ocxInstalled = openCodexEnabled && executable(named: "ocx") != nil
         let workBuddyInstalled = workBuddyEnabled && workBuddyCLIInstalled
-        if !codexInstalled { installPrompt("⚠ 未检测到 Codex CLI，点击复制安装命令", copyText: codexInstallCommand) }
-        if openCodexEnabled, !ocxInstalled { installPrompt("⚠ 未检测到 OpenCodex，点击复制安装命令", copyText: openCodexInstallCommand) }
-        if workBuddyEnabled, !workBuddyInstalled { installPrompt("⚠ 未检测到 WorkBuddy CLI，点击复制官网地址", copyText: workBuddyInstallURL) }
-        if !codexInstalled || (openCodexEnabled && !ocxInstalled) || (workBuddyEnabled && !workBuddyInstalled) { menu.addItem(.separator()) }
-        if let quota = quota, !quota.buckets.isEmpty {
-            for (id, bucket) in quota.buckets {
-                let name = bucket.limitName ?? (id == "codex" ? "Codex" : id)
-                let heading = NSMenuItem()
-                heading.view = quotaHeading(name, plan: bucket.planType)
-                menu.addItem(heading)
-                if bucket.windows.isEmpty { info("此账户暂无额度窗口数据") }
-                for window in bucket.windows {
-                    let item = NSMenuItem()
-                    item.view = quotaRow(window, stale: stale)
-                    menu.addItem(item)
-                }
-            }
-        } else if error == nil {
-            info(refreshing ? "正在读取当前登录账户…" : "当前账户暂无额度数据")
+        if activeProvider == .codex {
+            if !codexInstalled { installPrompt("⚠ 未检测到 Codex CLI，点击复制安装命令", copyText: codexInstallCommand) }
+            if openCodexEnabled, !ocxInstalled { installPrompt("⚠ 未检测到 OpenCodex，点击复制安装命令", copyText: openCodexInstallCommand) }
+            if !codexInstalled || (openCodexEnabled && !ocxInstalled) { menu.addItem(.separator()) }
+        } else if activeProvider == .antigravity, AntigravityQuotaReader.agyExecutable() == nil, antigravityQuota == nil {
+            installPrompt("⚠ 未检测到 agy CLI，点击复制安装命令", copyText: AntigravityQuotaReader.installCommand)
+            menu.addItem(.separator())
+        } else if activeProvider == .workBuddy, !workBuddyInstalled {
+            installPrompt("⚠ 未检测到 WorkBuddy CLI，点击复制官网地址", copyText: workBuddyInstallURL)
+            menu.addItem(.separator())
         }
-        menu.addItem(.separator())
-        if let error = error { info("⚠ " + error) }
-        if stale, quota != nil { info("显示上次结果，请刷新后确认") }
-        if error != nil || (stale && quota != nil) { menu.addItem(.separator()) }
+        if activeProvider == .colab {
+            addColabSection()
+        } else if activeProvider != .workBuddy {
+            if let currentQuota = state.quota, !currentQuota.buckets.isEmpty {
+                for (id, bucket) in currentQuota.buckets {
+                    let fallbackName = activeProvider == .codex && id == "codex" ? "Codex" : (bucket.limitName ?? activeProvider.displayName)
+                    let name = bucket.limitName ?? fallbackName
+                    let heading = NSMenuItem()
+                    heading.view = quotaHeading(name, plan: bucket.planType)
+                    menu.addItem(heading)
+                    if bucket.windows.isEmpty { info("此账户暂无额度窗口数据") }
+                    for window in bucket.windows {
+                        let item = NSMenuItem()
+                        item.view = quotaRow(window, stale: stale)
+                        menu.addItem(item)
+                    }
+                }
+            } else if state.error == nil {
+                info(state.refreshing ? "正在读取 \(activeProvider.displayName) 额度…" : "当前账户暂无额度数据")
+            }
+            menu.addItem(.separator())
+            if let activeError = state.error { info("⚠ " + activeError) }
+            if stale, state.quota != nil { info("显示上次结果，请刷新后确认") }
+            if activeProvider == .gemini {
+                if geminiError != nil {
+                    let configCookie = NSMenuItem(title: "配置 Google Cookie…", action: #selector(showSettings), keyEquivalent: "")
+                    configCookie.target = self
+                    menu.addItem(configCookie)
+                }
+                let openPage = NSMenuItem(title: "打开 Gemini 用量页", action: #selector(openGeminiUsagePage), keyEquivalent: "")
+                openPage.target = self
+                menu.addItem(openPage)
+                menu.addItem(.separator())
+            } else if state.error != nil || (stale && state.quota != nil) {
+                menu.addItem(.separator())
+            }
+        }
+    if activeProvider == .codex {
         section("费用估算 · USD")
         if let tokenUsage {
             if usageCloudEnabled {
@@ -1005,8 +1341,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             menu.addItem(clearQuery)
         }
         menu.addItem(.separator())
-    if workBuddyEnabled {
-        section("WorkBuddy  ·  " + (workBuddyProxy.isWorkBuddyRunning ? "运行中" : "已停止"))
+    ocxStatusItem = nil
+    ocxActionItems = []
+    ocxWorkBuddyConfigItem = nil
+    if openCodexEnabled {
+        ocxStatusItem = section(ocxStatusText)
+        ocxActionItems = [
+            ("开启代理", #selector(enableOcx)),
+            ("关闭代理", #selector(disableOcx)),
+            ("控制台", #selector(openDashboard))
+        ].map { title, action in
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.isEnabled = !ocxBusy && ocxInstalled
+            menu.addItem(item)
+            return item
+        }
+        let ocxMoreItem = NSMenuItem(title: "更多…", action: nil, keyEquivalent: "")
+        let ocxMoreMenu = NSMenu()
+        if workBuddyEnabled {
+            let configureItem = NSMenuItem(title: "配置 / 刷新 WorkBuddy 代理", action: #selector(configureOcxWorkBuddy), keyEquivalent: "")
+            configureItem.target = self
+            configureItem.toolTip = "写入 WorkBuddy provider 并同步模型；重复点击可刷新配置"
+            configureItem.isEnabled = !ocxBusy && ocxInstalled && workBuddyInstalled
+            ocxMoreMenu.addItem(configureItem)
+            ocxWorkBuddyConfigItem = configureItem
+        } else {
+            ocxWorkBuddyConfigItem = nil
+        }
+        ocxMoreMenu.addItem(.separator())
+        let exportItem = NSMenuItem(title: "导出配置到下载目录", action: #selector(exportOcxConfig), keyEquivalent: "")
+        exportItem.target = self
+        let importItem = NSMenuItem(title: "选择配置并导入…", action: #selector(importOcxConfig), keyEquivalent: "")
+        importItem.target = self
+        ocxMoreMenu.addItem(exportItem)
+        ocxMoreMenu.addItem(importItem)
+        ocxMoreItem.submenu = ocxMoreMenu
+        menu.addItem(ocxMoreItem)
+        ocxActionItems += [exportItem, importItem]
+        menu.addItem(.separator())
+    }
+    }
+    if activeProvider == .workBuddy, workBuddyEnabled {
+        let wbHeading = NSMenuItem()
+        wbHeading.view = quotaHeading("WorkBuddy", plan: workBuddyProxy.isWorkBuddyRunning ? "运行中" : "已停止")
+        menu.addItem(wbHeading)
         if let state = workBuddyState, let remaining = state.remaining {
             info("当前账号剩余积分：\(remaining.formatted(.number.precision(.fractionLength(0...2)))) \(state.unit)")
         } else {
@@ -1094,46 +1473,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         menu.addItem(moreItem)
         menu.addItem(.separator())
     }
-    ocxStatusItem = nil
-    ocxActionItems = []
-    ocxWorkBuddyConfigItem = nil
-    if openCodexEnabled {
-        ocxStatusItem = section(ocxStatusText)
-        ocxActionItems = [
-            ("开启代理", #selector(enableOcx)),
-            ("关闭代理", #selector(disableOcx)),
-            ("控制台", #selector(openDashboard))
-        ].map { title, action in
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            item.target = self
-            item.isEnabled = !ocxBusy && ocxInstalled
-            menu.addItem(item)
-            return item
-        }
-        let ocxMoreItem = NSMenuItem(title: "更多…", action: nil, keyEquivalent: "")
-        let ocxMoreMenu = NSMenu()
-        if workBuddyEnabled {
-            let configureItem = NSMenuItem(title: "配置 / 刷新 WorkBuddy 代理", action: #selector(configureOcxWorkBuddy), keyEquivalent: "")
-            configureItem.target = self
-            configureItem.toolTip = "写入 WorkBuddy provider 并同步模型；重复点击可刷新配置"
-            configureItem.isEnabled = !ocxBusy && ocxInstalled && workBuddyInstalled
-            ocxMoreMenu.addItem(configureItem)
-            ocxWorkBuddyConfigItem = configureItem
-        } else {
-            ocxWorkBuddyConfigItem = nil
-        }
-        ocxMoreMenu.addItem(.separator())
-        let exportItem = NSMenuItem(title: "导出配置到下载目录", action: #selector(exportOcxConfig), keyEquivalent: "")
-        exportItem.target = self
-        let importItem = NSMenuItem(title: "选择配置并导入…", action: #selector(importOcxConfig), keyEquivalent: "")
-        importItem.target = self
-        ocxMoreMenu.addItem(exportItem)
-        ocxMoreMenu.addItem(importItem)
-        ocxMoreItem.submenu = ocxMoreMenu
-        menu.addItem(ocxMoreItem)
-        ocxActionItems += [exportItem, importItem]
-        menu.addItem(.separator())
-    }
         let update = NSMenuItem(title: "检查更新…",
                                 action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
                                 keyEquivalent: "")
@@ -1157,14 +1496,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         let quit = NSMenuItem(title: "退出 Codex Helper", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp
         menu.addItem(quit)
-        status.menu = menu
     }
 
     func menuWillOpen(_ menu: NSMenu) {
         menuTracking = true
-        refreshTokenUsage()
+        switch activeProvider {
+        case .codex: refreshTokenUsage()
+        case .gemini:
+            if !geminiRefreshing { refreshGemini() }
+        case .antigravity:
+            if !antigravityRefreshing { refreshAntigravity() }
+        case .colab:
+            if colabEnabled, !colabRefreshing { refreshColab() }
+        case .workBuddy:
+            if workBuddyEnabled, !workBuddyBusy { refreshWorkBuddy(autoClaim: true) }
+        }
         if !ocxBusy { refreshOcxStatus() }
-        if workBuddyEnabled, !workBuddyBusy { refreshWorkBuddy(autoClaim: true) }
+        if activeProvider != .workBuddy, workBuddyEnabled, !workBuddyBusy { refreshWorkBuddy(autoClaim: true) }
     }
 
     @objc func toggleDebugMode() {
@@ -1505,21 +1853,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
 
     @objc func showSettings() {
         if let window = settingsWindow {
+            colabEnabledButton?.state = colabEnabled ? .on : .off
+            chromeCookieEnabledButton?.state = chromeCookieEnabled ? .on : .off
+            googleCookieField?.stringValue = googleCookie
+            colabBaselineField?.stringValue = String(Int(colabBaselineUnits))
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 466),
+        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 696),
                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Codex Helper 设置"
         window.isReleasedWhenClosed = false
         window.center()
         guard let content = window.contentView else { return }
-        content.addSubview(symbol("slider.horizontal.3", frame: NSRect(x: 24, y: 397, width: 38, height: 38)))
-        content.addSubview(label("偏好设置", frame: NSRect(x: 76, y: 414, width: 360, height: 29), size: 23, weight: .semibold))
-        content.addSubview(label("按你的工作方式，配置 Helper。", frame: NSRect(x: 76, y: 392, width: 360, height: 18), size: 12, color: .secondaryLabelColor))
-        content.addSubview(label("集成服务", frame: NSRect(x: 26, y: 352, width: 410, height: 20), size: 12, weight: .semibold, color: .secondaryLabelColor))
-        content.addSubview(CardSurface(frame: NSRect(x: 24, y: 156, width: 412, height: 186)))
+        content.addSubview(symbol("slider.horizontal.3", frame: NSRect(x: 24, y: 627, width: 38, height: 38)))
+        content.addSubview(label("偏好设置", frame: NSRect(x: 76, y: 644, width: 360, height: 29), size: 23, weight: .semibold))
+        content.addSubview(label("按你的工作方式，配置 Helper。", frame: NSRect(x: 76, y: 622, width: 360, height: 18), size: 12, color: .secondaryLabelColor))
+        content.addSubview(label("集成服务", frame: NSRect(x: 26, y: 582, width: 410, height: 20), size: 12, weight: .semibold, color: .secondaryLabelColor))
+        content.addSubview(CardSurface(frame: NSRect(x: 24, y: 386, width: 412, height: 186)))
 
         let workBuddy = NSButton(checkboxWithTitle: "启用 WorkBuddy 功能", target: self, action: #selector(settingsChanged))
         workBuddy.state = workBuddyEnabled ? .on : .off
@@ -1538,7 +1890,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             (cloud, "跨设备汇总统计，不同步对话内容")
         ]
         for (index, entry) in integrations.enumerated() {
-            let y = CGFloat(308 - index * 62)
+            let y = CGFloat(538 - index * 62)
             entry.0.frame = NSRect(x: 40, y: y, width: 376, height: 22)
             entry.0.font = .systemFont(ofSize: 13, weight: .medium)
             content.addSubview(entry.0)
@@ -1549,6 +1901,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 content.addSubview(line)
             }
         }
+
+        content.addSubview(label("Google AI Pro 与 Colab", frame: NSRect(x: 26, y: 356, width: 410, height: 20), size: 12, weight: .semibold, color: .secondaryLabelColor))
+        content.addSubview(CardSurface(frame: NSRect(x: 24, y: 154, width: 412, height: 194)))
+        let colabToggle = NSButton(checkboxWithTitle: "显示 Google Colab 算力额度", target: self, action: #selector(settingsChanged))
+        colabToggle.state = colabEnabled ? .on : .off
+        colabToggle.frame = NSRect(x: 40, y: 316, width: 220, height: 22)
+        colabToggle.font = .systemFont(ofSize: 13, weight: .medium)
+        colabEnabledButton = colabToggle
+        content.addSubview(colabToggle)
+        content.addSubview(label("月度基准", frame: NSRect(x: 266, y: 318, width: 64, height: 18), size: 11, color: .secondaryLabelColor))
+        let baselineField = NSTextField(string: String(Int(colabBaselineUnits)))
+        baselineField.frame = NSRect(x: 332, y: 314, width: 56, height: 24)
+        baselineField.alignment = .right
+        baselineField.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        baselineField.formatter = NumberFormatter()
+        baselineField.delegate = self
+        baselineField.setAccessibilityLabel("Colab 月度基准算力单元")
+        colabBaselineField = baselineField
+        content.addSubview(baselineField)
+        content.addSubview(label("CU", frame: NSRect(x: 392, y: 318, width: 28, height: 18), size: 11, color: .secondaryLabelColor))
+        let chromeToggle = NSButton(checkboxWithTitle: "自动读取 Chrome Cookie（仅只读查额度）", target: self, action: #selector(settingsChanged))
+        chromeToggle.state = chromeCookieEnabled ? .on : .off
+        chromeToggle.frame = NSRect(x: 40, y: 282, width: 376, height: 22)
+        chromeToggle.font = .systemFont(ofSize: 13, weight: .medium)
+        chromeToggle.toolTip = "仅在本地只读读取 Chrome 的 Google Cookie，用于查询官方用量页，不做任何代理或对话请求"
+        chromeCookieEnabledButton = chromeToggle
+        content.addSubview(chromeToggle)
+        let googleLine = NSBox(frame: NSRect(x: 40, y: 268, width: 376, height: 1))
+        googleLine.boxType = .separator
+        content.addSubview(googleLine)
+        content.addSubview(label("手动覆盖 Cookie（可选）", frame: NSRect(x: 40, y: 242, width: 256, height: 18), size: 12, weight: .medium))
+        let openUsageBtn = NSButton(title: "打开用量页", target: self, action: #selector(openGeminiUsagePage))
+        openUsageBtn.frame = NSRect(x: 316, y: 238, width: 100, height: 24)
+        openUsageBtn.bezelStyle = .rounded
+        openUsageBtn.controlSize = .small
+        content.addSubview(openUsageBtn)
+        content.addSubview(label("留空时自动使用 Chrome 登录态；也可手动粘贴 Cookie", frame: NSRect(x: 40, y: 220, width: 376, height: 16), size: 11, color: .secondaryLabelColor))
+        let cookieField = NSTextField(string: googleCookie)
+        cookieField.frame = NSRect(x: 40, y: 170, width: 376, height: 42)
+        cookieField.font = .systemFont(ofSize: 11)
+        cookieField.placeholderString = "可选：粘贴 Cookie 请求头覆盖自动读取"
+        cookieField.delegate = self
+        cookieField.setAccessibilityLabel("Google Cookie 请求头")
+        googleCookieField = cookieField
+        content.addSubview(cookieField)
+
         content.addSubview(CardSurface(frame: NSRect(x: 24, y: 78, width: 412, height: 64)))
         content.addSubview(label("自动刷新", frame: NSRect(x: 40, y: 113, width: 200, height: 18), weight: .medium))
         content.addSubview(label("每 5–3600 秒更新一次额度", frame: NSRect(x: 40, y: 92, width: 220, height: 17), size: 11, color: .secondaryLabelColor))
@@ -1589,27 +1987,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         guard let field = intervalField else { return }
         let value = min(3600, max(5, field.doubleValue))
         UserDefaults.standard.set(value, forKey: "refreshInterval")
-    let enabled = workBuddyEnabledButton?.state == .on
-    featureDefaults.set(enabled, forKey: "workBuddyEnabled")
-    featureDefaults.set(openCodexEnabledButton?.state == .on, forKey: "openCodexEnabled")
-    featureDefaults.set(usageCloudEnabledButton?.state == .on, forKey: "usageCloudEnabled")
-    tokenUsage = nil
-    refreshTokenUsage()
-    field.stringValue = String(Int(value))
-    resetTimer()
-    if enabled, workBuddyCLIInstalled {
-        refreshWorkBuddy()
-        resetWorkBuddyTimer()
-    } else {
-        workBuddyTimer?.invalidate()
-        workBuddyTimer = nil
-        workBuddyState = nil
-        workBuddyModels = []
-        workBuddyError = nil
-    }
-    applyProxyRouteState()
-    refreshOcxStatus()
-    render()
+        let enabled = workBuddyEnabledButton?.state == .on
+        featureDefaults.set(enabled, forKey: "workBuddyEnabled")
+        featureDefaults.set(openCodexEnabledButton?.state == .on, forKey: "openCodexEnabled")
+        featureDefaults.set(usageCloudEnabledButton?.state == .on, forKey: "usageCloudEnabled")
+        let showColab = colabEnabledButton?.state == .on
+        featureDefaults.set(showColab, forKey: "colabEnabled")
+        featureDefaults.set(chromeCookieEnabledButton?.state == .on, forKey: "chromeCookieEnabled")
+        let cookieValue = googleCookieField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        featureDefaults.set(cookieValue, forKey: "googleCookie")
+        if let baselineVal = colabBaselineField?.doubleValue, baselineVal >= 10 {
+            let clamped = min(10000, max(10, baselineVal))
+            featureDefaults.set(clamped, forKey: "colabBaselineUnits")
+            colabBaselineField?.stringValue = String(Int(clamped))
+        }
+        tokenUsage = nil
+        refreshTokenUsage()
+        field.stringValue = String(Int(value))
+        resetTimer()
+        if enabled, workBuddyCLIInstalled {
+            refreshWorkBuddy()
+            resetWorkBuddyTimer()
+        } else {
+            workBuddyTimer?.invalidate()
+            workBuddyTimer = nil
+            workBuddyState = nil
+            workBuddyModels = []
+            workBuddyError = nil
+        }
+        if activeProvider == .gemini { refreshGemini() }
+        else if activeProvider == .antigravity { refreshAntigravity() }
+        if showColab { refreshColab() } else { colabQuota = nil; colabError = nil }
+        applyProxyRouteState()
+        refreshOcxStatus()
+        render()
         settingsSaveButton?.isEnabled = false
         let alert = NSAlert()
         alert.messageText = "设置已保存"
@@ -1829,7 +2240,18 @@ if CommandLine.arguments.contains("--self-test") {
     WorkBuddyAccountPool.selfTest()
     WorkBuddyProxy.selfTest()
     try ProxyDebugLog.selfTest()
-    print("PASS: 配额解析、本地 Token 统计、账号限流识别、WorkBuddy Chat 转发与 T3 Code 导入")
+    try GoogleAIQuotaSelfTest.run()
+    print("PASS: 配额解析、Google AI Pro（Gemini / Antigravity / Colab）、本地 Token 统计、账号限流识别、WorkBuddy Chat 转发与 T3 Code 导入")
+} else if CommandLine.arguments.contains("--check-google") {
+    let cookie = UserDefaults.standard.string(forKey: "googleCookie")
+    do { print("Gemini：\(try GeminiQuotaReader.readQuota(cookieHeader: cookie).title)") }
+    catch { print("Gemini：\(error.localizedDescription)") }
+    do { print("Antigravity：\(try AntigravityQuotaReader.readQuota().constrainedStatusBarTitle.replacingOccurrences(of: "\n", with: " · "))") }
+    catch { print("Antigravity：\(error.localizedDescription)") }
+    do {
+        let colab = try ColabQuotaReader.readQuota(cookieHeader: cookie)
+        print("Colab：\(colab.balanceText)（\(colab.remainingPercent)%），\(colab.rateText)，活跃实例 \(colab.activeAssignments)")
+    } catch { print("Colab：\(error.localizedDescription)") }
 } else if CommandLine.arguments.contains("--check-token-usage") {
     let quota = try? readQuota()
     let weeklyRange = quota?.weeklyRange()

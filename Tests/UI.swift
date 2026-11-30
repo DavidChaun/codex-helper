@@ -3,6 +3,7 @@ import AppKit
 @main
 struct UICheck {
     static func main() throws {
+        try GoogleAIQuotaSelfTest.run()
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let delegate = AppDelegate()
@@ -122,7 +123,10 @@ struct UICheck {
                                   ("settings", settings.contentView!), ("date", dateWindow.contentView!),
                                   ("quota", quotaRow(Window(usedPercent: 6, windowDurationMins: 10080, resetsAt: 1793659200), stale: false)),
                                   ("low", quotaRow(Window(usedPercent: 96, windowDurationMins: 300, resetsAt: nil), stale: false)),
-                                  ("stale", quotaRow(Window(usedPercent: 0, windowDurationMins: 300, resetsAt: nil), stale: true))] {
+                                  ("stale", quotaRow(Window(usedPercent: 0, windowDurationMins: 300, resetsAt: nil), stale: true)),
+                                  ("switcher", providerSwitcherView(selected: .antigravity, providers: [.codex, .gemini, .antigravity], target: delegate, action: #selector(AppDelegate.selectProviderSegment(_:)))),
+                                  ("switcher-5", providerSwitcherView(selected: .colab, providers: [.codex, .gemini, .antigravity, .colab, .workBuddy], target: delegate, action: #selector(AppDelegate.selectProviderSegment(_:)))),
+                                  ("colab", colabQuotaRow(ColabQuota(currentBalance: 84.5, consumptionRateHourly: 1.96, activeAssignments: 1, subscriptionTier: "AI Pro", baselineUnits: 100, sourceLabel: "Colab"), stale: false))] {
                 view.appearance = app.appearance
                 view.layoutSubtreeIfNeeded()
                 for child in view.subviews {
@@ -168,7 +172,13 @@ struct UICheck {
         defaults.setVolatileDomain(["workBuddyEnabled": true, "openCodexEnabled": false,
                                    "usageCloudEnabled": false],
                                   forName: UserDefaults.argumentDomain)
-        delegate.render()
+        delegate.workBuddyState = WorkBuddyAccountState(remaining: 2500, unit: "积分", checkedIn: true,
+                                                        checkinActive: true, todayCredit: 10, streakDays: 3)
+        delegate.selectProvider(.workBuddy)
+        precondition(delegate.status.button?.attributedTitle.string == "WB\n2,500" || delegate.status.button?.attributedTitle.string == "WB\n2500",
+                     "WorkBuddy tab must show remaining credits in status bar")
+        precondition(!delegate.status.menu!.items.contains { $0.title.contains("Colab") },
+                     "WorkBuddy tab must not show Colab")
         let workBuddyMore = delegate.status.menu!.items.first { $0.title == "更多…" }?.submenu
         let claudeImport = workBuddyMore?.item(withTitle: "导入 Claude Desktop 3P")
         precondition(claudeImport?.target === delegate && claudeImport?.action == #selector(AppDelegate.importClaudeDesktop3P))
@@ -187,8 +197,51 @@ struct UICheck {
         precondition(busyItem?.isEnabled == false, "Import is disabled while running")
         delegate.t3CodeBusy = false
         delegate.render()
+        // Verify provider switching updates menu bar title dynamically and Colab only appears on Gemini/Antigravity
+        delegate.geminiQuota = Quota(rateLimits: nil, rateLimitsByLimitId: [
+            "gemini": Bucket(limitName: "Gemini",
+                             primary: Window(usedPercent: 12, windowDurationMins: 300, resetsAt: now.addingTimeInterval(3600).timeIntervalSince1970),
+                             secondary: Window(usedPercent: 25, windowDurationMins: 10080, resetsAt: now.addingTimeInterval(86400).timeIntervalSince1970),
+                             planType: "AI Pro")
+        ])
+        delegate.geminiUpdated = now
+        delegate.antigravityQuota = Quota(rateLimits: nil, rateLimitsByLimitId: [
+            "00_gemini": Bucket(limitName: "Gemini Models",
+                                primary: Window(usedPercent: 10, windowDurationMins: 300, resetsAt: nil),
+                                secondary: Window(usedPercent: 20, windowDurationMins: 10080, resetsAt: nil),
+                                planType: "AI Pro"),
+            "01_claude": Bucket(limitName: "Claude and GPT models",
+                                primary: Window(usedPercent: 55, windowDurationMins: 300, resetsAt: nil),
+                                secondary: Window(usedPercent: 40, windowDurationMins: 10080, resetsAt: nil),
+                                planType: nil)
+        ])
+        delegate.antigravityUpdated = now
+        delegate.colabQuota = ColabQuota(currentBalance: 84.5, consumptionRateHourly: 1.96,
+                                         activeAssignments: 1, subscriptionTier: "AI Pro",
+                                         baselineUnits: 100, sourceLabel: "Colab")
+        delegate.colabUpdated = now
+        delegate.selectProvider(.gemini)
+        precondition(delegate.status.button?.attributedTitle.string == "5h: 88%\n1w: 75%",
+                     "Switching to Gemini must update status bar quota")
+        precondition(delegate.status.menu!.items.contains { $0.title == "打开 Gemini 用量页" })
+        precondition(!delegate.status.menu!.items.contains { $0.title.contains("刷新 Gemini") })
+        precondition(!delegate.status.menu!.items.contains { $0.title.contains("Colab") })
+        delegate.selectProvider(.antigravity)
+        precondition(delegate.status.button?.attributedTitle.string == "5h: 45%\n1w: 60%",
+                     "Switching to Antigravity must show tightest 5h/1w windows in status bar")
+        precondition(!delegate.status.menu!.items.contains { $0.title.contains("刷新 Antigravity") })
+        precondition(!delegate.status.menu!.items.contains { $0.title.contains("Colab") })
+        delegate.selectProvider(.colab)
+        precondition(delegate.status.button?.attributedTitle.string == "CU\n84.5",
+                     "Switching to Colab must show compute units in status bar")
+        precondition(!delegate.status.menu!.items.contains { $0.title.contains("刷新 Colab") })
+        delegate.selectProvider(.codex)
+        precondition(delegate.status.button?.attributedTitle.string == "1w\n94%",
+                     "Switching back to Codex must restore Codex status bar quota")
+        precondition(!delegate.status.menu!.items.contains { $0.title.contains("Colab") },
+                     "Codex tab must not show Colab")
         settings.close()
         dateWindow.close()
-        print("PASS: light/dark UI, label bounds, previous quota, clearing dates, and no hover tooltips throughout usage menus")
+        print("PASS: light/dark UI, provider switching, Colab card, label bounds, previous quota, clearing dates, and no hover tooltips throughout usage menus")
     }
 }
