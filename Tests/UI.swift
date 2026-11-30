@@ -242,10 +242,14 @@ struct UICheck {
         delegate.selectProvider(.colab)
         precondition(delegate.status.button?.attributedTitle.string == "CU\n84.5",
                      "Switching to Colab must show compute units in status bar")
+        precondition(delegate.status.button?.image === providerStatusBarIcon(for: .gemini) || delegate.status.button?.image?.isTemplate == true)
+        precondition(delegate.status.button?.imagePosition == .imageLeft)
         precondition(!delegate.status.menu!.items.contains { $0.title.contains("刷新 Colab") })
         delegate.selectProvider(.codex)
         precondition(delegate.status.button?.attributedTitle.string == "1w\n94%",
                      "Switching back to Codex must restore Codex status bar quota")
+        precondition(delegate.status.button?.image === providerStatusBarIcon(for: .codex))
+        precondition(delegate.status.button?.image?.isTemplate == true)
         precondition(!delegate.status.menu!.items.contains { $0.title.contains("Colab") },
                      "Codex tab must not show Colab")
         settings.close()

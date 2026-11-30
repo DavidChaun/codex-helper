@@ -85,15 +85,38 @@ enum ProtoWireDecoder {
         return values
     }
 
-    /// Extracts a Unix timestamp (seconds) from a google.protobuf.Timestamp message (field 1 = seconds).
+    /// Extracts a Unix timestamp (seconds + nanos) from a google.protobuf.Timestamp message.
     static func decodeTimestampSeconds(_ data: Data) -> Double? {
-        for field in decode(data) where field.number == 1 && field.wireType == 0 {
-            let secs = Double(Int64(bitPattern: field.varint))
-            if secs >= 1_600_000_000 && secs <= 2_200_000_000 {
-                return secs
+        var secs: Double?
+        var nanos: Double = 0
+        for field in decode(data) where field.wireType == 0 {
+            if field.number == 1 {
+                let value = Double(Int64(bitPattern: field.varint))
+                if value >= 1_600_000_000 && value <= 2_200_000_000 { secs = value }
+            } else if field.number == 2 {
+                let value = Int64(bitPattern: field.varint)
+                if value >= 0 && value < 1_000_000_000 { nanos = Double(value) / 1_000_000_000.0 }
             }
         }
-        return nil
+        return secs.map { $0 + nanos }
+    }
+
+    /// Extracts duration in seconds from a google.protobuf.Duration message (missing seconds = 0).
+    static func decodeDurationSeconds(_ data: Data) -> Double? {
+        var secs: Double = 0
+        var nanos: Double = 0
+        var sawField = false
+        for field in decode(data) where field.wireType == 0 {
+            if field.number == 1 {
+                let value = Int64(bitPattern: field.varint)
+                if value >= 0 && value <= 86_400 { secs = Double(value); sawField = true }
+            } else if field.number == 2 {
+                let value = Int64(bitPattern: field.varint)
+                if value >= 0 && value < 1_000_000_000 { nanos = Double(value) / 1_000_000_000.0; sawField = true }
+            }
+        }
+        let total = secs + nanos
+        return sawField && total > 0 ? total : nil
     }
 
     // MARK: Encoder Helpers (Used by Self-Tests)
@@ -278,11 +301,22 @@ enum AntigravityPricing {
 // MARK: - Antigravity Local SQLite Token Usage Reader
 
 final class AntigravityTokenUsageReader {
+    static let cloudDirectory = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs/Codex Helper/AntigravityUsage/v1", isDirectory: true)
+    static let cacheDirectory = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/Codex Helper/AntigravityUsageCache/v1", isDirectory: true)
+
     struct TurnRecord {
         let dedupKey: String
         let occurredAt: Double
         let model: String
         let amounts: CodexTokenAmounts
+        let responseSeconds: Double?
+    }
+
+    private struct StepTiming {
+        let start: Double?
+        let streamDuration: Double?
     }
 
     private struct CachedDB {
@@ -294,6 +328,11 @@ final class AntigravityTokenUsageReader {
 
     private let conversationDirs: [URL]
     private var cache: [String: CachedDB] = [:]
+    private let iso: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
 
     init(conversationDirs: [URL]? = nil) {
         if let conversationDirs {
@@ -309,7 +348,8 @@ final class AntigravityTokenUsageReader {
     }
 
     func read(now: Date = Date(), timeZone: TimeZone = .current,
-              weeklyRange: DateInterval? = nil, range: DateInterval? = nil) throws -> CodexTokenUsageSnapshot {
+              weeklyRange: DateInterval? = nil, range: DateInterval? = nil,
+              sync: CodexUsageSync? = nil, device: String? = nil) throws -> CodexTokenUsageSnapshot {
         if let range, range.duration == 0 { throw CodexTokenUsageError.invalidRange }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
@@ -371,51 +411,71 @@ final class AntigravityTokenUsageReader {
         }
         cache = cache.filter { livePaths.contains($0.key) }
 
-        guard foundAnyDB else {
+        guard foundAnyDB || sync != nil else {
             throw GoogleQuotaError.parse("未找到本地 Antigravity 会话记录")
         }
 
-        // Deduplicate turns across directories by generation UUID / response ID
+        // Deduplicate local turns across directories by generation UUID / response ID
         var seenKeys = Set<String>()
-        var uniqueTurns: [TurnRecord] = []
+        var localRecords: [CodexUsageRecord] = []
         var totalSkipped = 0
         for db in cache.values {
             totalSkipped += db.skipped
             for turn in db.turns {
-                if seenKeys.insert(turn.dedupKey).inserted {
-                    uniqueTurns.append(turn)
-                }
+                guard seenKeys.insert(turn.dedupKey).inserted else { continue }
+                let roundedTime = (turn.occurredAt * 1000.0).rounded() / 1000.0
+                let ts = iso.string(from: Date(timeIntervalSince1970: roundedTime))
+                let reqKey = CodexUsageRecord.digest(Data(("agy:" + turn.dedupKey).utf8))
+                let record = CodexUsageRecord(
+                    timestamp: ts,
+                    occurredAt: roundedTime,
+                    model: turn.model,
+                    serviceTier: "default",
+                    cumulative: nil,
+                    amounts: turn.amounts,
+                    responseSeconds: turn.responseSeconds,
+                    requestKey: reqKey,
+                    source: "antigravity"
+                )
+                if record.valid { localRecords.append(record) }
             }
         }
+
+        var syncWarnings = Set<String>()
+        let shared = sync?.exchange(local: localRecords, selectedDevice: device, now: now)
+        let records = shared?.records ?? CodexUsageRecord.merged(localRecords, warnings: &syncWarnings)
 
         let querySince = periods.map { $0.interval.start }.min()!
         var unpricedModels = Set<String>()
-        for turn in uniqueTurns where turn.occurredAt >= querySince.timeIntervalSince1970 && turn.occurredAt <= now.timeIntervalSince1970 {
-            let date = Date(timeIntervalSince1970: turn.occurredAt)
-            let group = CodexTokenUsageGroup(model: turn.model, tier: .standard)
-            let costs = AntigravityPricing.breakdown(model: turn.model, amounts: turn.amounts)
+        for record in records where record.occurredAt >= querySince.timeIntervalSince1970 && record.occurredAt <= now.timeIntervalSince1970 {
+            let date = Date(timeIntervalSince1970: record.occurredAt)
+            let group = CodexTokenUsageGroup(model: record.model, tier: .standard)
+            let costs = AntigravityPricing.breakdown(model: record.model, amounts: record.amounts)
             if costs.serviceTiers.contains("未收录费率") {
-                unpricedModels.insert(turn.model)
+                unpricedModels.insert(record.model)
             }
             for index in periods.indices where date >= periods[index].interval.start && date < periods[index].interval.end {
-                periods[index].models[group] = try (periods[index].models[group] ?? CodexTokenAmounts()).adding(turn.amounts)
+                periods[index].models[group] = try (periods[index].models[group] ?? CodexTokenAmounts()).adding(record.amounts)
                 periods[index].costs[group] = (periods[index].costs[group] ?? CodexTokenCosts()).adding(costs)
+                periods[index].performance[group, default: CodexOutputPerformance()].include(record)
             }
         }
 
-        var warnings: [String] = []
         if !unpricedModels.isEmpty {
-            warnings.append("费率待补充：" + unpricedModels.sorted().joined(separator: "、"))
+            syncWarnings.insert("费率待补充：" + unpricedModels.sorted().joined(separator: "、"))
         }
         for period in periods { _ = try period.total }
-        return CodexTokenUsageSnapshot(
+        var snapshot = CodexTokenUsageSnapshot(
             periods: periods,
             updated: now,
             timeZone: timeZone.identifier,
             unreadableFiles: unreadable,
             skippedEvents: totalSkipped,
-            usageWarnings: warnings
+            usageWarnings: syncWarnings.sorted()
         )
+        snapshot.devices = shared?.devices ?? []
+        snapshot.syncMessage = shared?.message
+        return snapshot
     }
 
     private func parseConversationDB(_ dbURL: URL, fallbackTimestamp: Double) throws -> (turns: [TurnRecord], skipped: Int) {
@@ -440,8 +500,8 @@ final class AntigravityTokenUsageReader {
         }
         defer { sqlite3_close(db) }
 
-        // 1. Read optional step timestamps (`steps.idx` -> timestamp from `steps.metadata` Field 1)
-        var stepTimestamps: [Int64: Double] = [:]
+        // 1. Read optional step timestamps & stream spans (`steps.metadata` Field 1 = start, Field 6 = first chunk, Field 7 = last chunk)
+        var stepTimings: [Int64: StepTiming] = [:]
         var stepsStmt: OpaquePointer?
         if sqlite3_prepare_v2(db, "SELECT idx, metadata FROM steps", -1, &stepsStmt, nil) == SQLITE_OK {
             defer { sqlite3_finalize(stepsStmt) }
@@ -451,8 +511,9 @@ final class AntigravityTokenUsageReader {
                     let count = Int(sqlite3_column_bytes(stepsStmt, 1))
                     if count > 0 {
                         let data = Data(bytes: blob, count: count)
-                        if let ts = extractStepTimestamp(from: data) {
-                            stepTimestamps[idx] = ts
+                        let timing = extractStepTiming(from: data)
+                        if timing.start != nil || timing.streamDuration != nil {
+                            stepTimings[idx] = timing
                         }
                     }
                 }
@@ -478,7 +539,7 @@ final class AntigravityTokenUsageReader {
             guard count > 0 else { continue }
             let data = Data(bytes: blob, count: count)
             if let turn = decodeGenMetadata(data, fileTag: fileTag, rowIndex: idx,
-                                            stepTimestamps: stepTimestamps, fallbackTimestamp: fallbackTimestamp) {
+                                            stepTimings: stepTimings, fallbackTimestamp: fallbackTimestamp) {
                 turns.append(turn)
             } else {
                 skipped += 1
@@ -487,17 +548,26 @@ final class AntigravityTokenUsageReader {
         return (turns, skipped)
     }
 
-    private func extractStepTimestamp(from metadata: Data) -> Double? {
-        for field in ProtoWireDecoder.decode(metadata) where field.number == 1 && field.wireType == 2 {
-            if let ts = ProtoWireDecoder.decodeTimestampSeconds(field.bytes) {
-                return ts
-            }
+    private func extractStepTiming(from metadata: Data) -> StepTiming {
+        var start: Double?
+        var firstChunk: Double?
+        var endChunk: Double?
+        for field in ProtoWireDecoder.decode(metadata) where field.wireType == 2 {
+            if field.number == 1 { start = ProtoWireDecoder.decodeTimestampSeconds(field.bytes) }
+            else if field.number == 6 { firstChunk = ProtoWireDecoder.decodeTimestampSeconds(field.bytes) }
+            else if field.number == 7 { endChunk = ProtoWireDecoder.decodeTimestampSeconds(field.bytes) }
         }
-        return nil
+        let streamDuration: Double?
+        if let firstChunk, let endChunk, endChunk > firstChunk {
+            streamDuration = endChunk - firstChunk
+        } else {
+            streamDuration = nil
+        }
+        return StepTiming(start: start, streamDuration: streamDuration)
     }
 
     private func decodeGenMetadata(_ data: Data, fileTag: String, rowIndex: Int64,
-                                   stepTimestamps: [Int64: Double], fallbackTimestamp: Double) -> TurnRecord? {
+                                   stepTimings: [Int64: StepTiming], fallbackTimestamp: Double) -> TurnRecord? {
         var chatModelBytes: Data?
         var stepIndices: [Int64] = []
         var genUUID: String?
@@ -522,6 +592,7 @@ final class AntigravityTokenUsageReader {
         guard let chatModelBytes else { return nil }
         var usageBytes: Data?
         var chatTimestamp: Double?
+        var nativeStreamSeconds: Double?
         var configID: String?
         var modelEnum: String?
         var displayName: String?
@@ -537,6 +608,9 @@ final class AntigravityTokenUsageReader {
                         chatTimestamp = ts
                     }
                 }
+            case (12, 2):
+                // Field 12 (google.protobuf.Duration): native streaming generation duration
+                nativeStreamSeconds = ProtoWireDecoder.decodeDurationSeconds(field.bytes)
             case (19, 2):
                 if let str = String(data: field.bytes, encoding: .utf8), !str.isEmpty {
                     configID = str
@@ -610,11 +684,19 @@ final class AntigravityTokenUsageReader {
         guard amounts.valid else { return nil }
 
         let occurredAt = chatTimestamp
-            ?? stepIndices.compactMap { stepTimestamps[$0] }.min()
+            ?? stepIndices.compactMap { stepTimings[$0]?.start }.min()
             ?? fallbackTimestamp
+        let candidateDuration = nativeStreamSeconds
+            ?? stepIndices.compactMap { stepTimings[$0]?.streamDuration }.first
+        let validResponseSeconds: Double?
+        if let dur = candidateDuration, dur >= 0.05, totalOutput > 0, (Double(totalOutput) / dur) <= 10_000 {
+            validResponseSeconds = dur
+        } else {
+            validResponseSeconds = nil
+        }
         let model = AntigravityPricing.normalizeModel(displayName: displayName, modelEnum: modelEnum, configID: configID)
         let dedupKey = genUUID ?? (responseID.map { "\(fileTag):\($0)" } ?? "\(fileTag):row:\(rowIndex)")
-        return TurnRecord(dedupKey: dedupKey, occurredAt: occurredAt, model: model, amounts: amounts)
+        return TurnRecord(dedupKey: dedupKey, occurredAt: occurredAt, model: model, amounts: amounts, responseSeconds: validResponseSeconds)
     }
 
     // MARK: Self-Test
@@ -659,14 +741,17 @@ final class AntigravityTokenUsageReader {
             + ProtoWireDecoder.encodeStringField(11, "resp-1")
         let kv1 = ProtoWireDecoder.encodeStringField(1, "model_enum")
             + ProtoWireDecoder.encodeStringField(2, "MODEL_PLACEHOLDER_M16")
+        // Native stream duration = 100s -> 10,000 output tokens / 100s = 100.0 tok/s
+        let dur100s = ProtoWireDecoder.encodeVarintField(1, 100)
         let chat1 = ProtoWireDecoder.encodeBytesField(4, usage1)
+            + ProtoWireDecoder.encodeBytesField(12, dur100s)
             + ProtoWireDecoder.encodeStringField(19, "gemini-pro-default")
             + ProtoWireDecoder.encodeBytesField(20, kv1)
         let gen1 = ProtoWireDecoder.encodeBytesField(1, chat1)
             + ProtoWireDecoder.encodeBytesField(2, ProtoWireDecoder.encodeVarint(0))
             + ProtoWireDecoder.encodeStringField(4, "conv-1:resp-1")
 
-        // Row 2: Claude Sonnet 4.6 via placeholder M35 with explicit ChatStartMetadata timestamp
+        // Row 2: Claude Sonnet 4.6 via placeholder M35 with explicit ChatStartMetadata timestamp & 200s stream duration (50.0 tok/s)
         // 100k uncached ($0.30) + 100k cached ($0.03) + 20k cacheWrite ($0.075) + 10k output ($0.15) = $0.555
         let usage2 = ProtoWireDecoder.encodeVarintField(2, 100_000)
             + ProtoWireDecoder.encodeVarintField(4, 20_000)
@@ -674,10 +759,12 @@ final class AntigravityTokenUsageReader {
             + ProtoWireDecoder.encodeVarintField(3, 10_000)
             + ProtoWireDecoder.encodeStringField(11, "resp-2")
         let startMeta2 = ProtoWireDecoder.encodeBytesField(4, tsProto)
+        let dur200s = ProtoWireDecoder.encodeVarintField(1, 200)
         let kv2 = ProtoWireDecoder.encodeStringField(1, "model_enum")
             + ProtoWireDecoder.encodeStringField(2, "MODEL_PLACEHOLDER_M35")
         let chat2 = ProtoWireDecoder.encodeBytesField(4, usage2)
             + ProtoWireDecoder.encodeBytesField(9, startMeta2)
+            + ProtoWireDecoder.encodeBytesField(12, dur200s)
             + ProtoWireDecoder.encodeBytesField(20, kv2)
         let gen2 = ProtoWireDecoder.encodeBytesField(1, chat2)
             + ProtoWireDecoder.encodeStringField(4, "conv-1:resp-2")
@@ -702,5 +789,9 @@ final class AntigravityTokenUsageReader {
         precondition(total.input == 370_000 && total.cached == 150_000 && total.cacheWrite == 20_000 && total.output == 20_000 && total.reasoning == 4_000)
         precondition(today.estimatedUSD == Decimal(string: "0.885")!, "Expected $0.33 + $0.555 = $0.885, got \(today.estimatedUSD)")
         precondition(CodexTokenPricing.dollars(today.estimatedUSD) == "$0.89")
+        let geminiPerf = today.performance[CodexTokenUsageGroup(model: "gemini-3.1-pro", tier: .standard)]
+        precondition(geminiPerf?.average == 100.0 && geminiPerf?.samples == 1)
+        let claudePerf = today.performance[CodexTokenUsageGroup(model: "claude-sonnet-4.6", tier: .standard)]
+        precondition(claudePerf?.average == 50.0 && claudePerf?.samples == 1)
     }
 }

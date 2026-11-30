@@ -670,6 +670,96 @@ func providerSwitcherView(selected: QuotaProvider, providers: [QuotaProvider], t
     return view
 }
 
+private var cachedStatusBarIcons: [QuotaProvider: NSImage] = [:]
+
+func providerStatusBarIcon(for provider: QuotaProvider) -> NSImage {
+    if let cached = cachedStatusBarIcons[provider] { return cached }
+    let size = NSSize(width: 15, height: 15)
+    let image = NSImage(size: size, flipped: false) { rect in
+        NSColor.black.set()
+        let cx = rect.midX
+        let cy = rect.midY
+        switch provider {
+        case .codex:
+            // OpenAI 6-petal interlocking blossom mark
+            let petalCount = 6
+            let orbit: CGFloat = 2.6
+            let w: CGFloat = 3.1
+            let h: CGFloat = 5.4
+            for i in 0..<petalCount {
+                let angle = CGFloat(i) * (.pi / 3.0)
+                NSGraphicsContext.saveGraphicsState()
+                let t = NSAffineTransform()
+                t.translateX(by: cx, yBy: cy)
+                t.rotate(byRadians: angle)
+                t.concat()
+                let petal = NSBezierPath(roundedRect: NSRect(x: -w / 2 + 1.15, y: orbit - 1.5, width: w, height: h),
+                                         xRadius: w / 2, yRadius: w / 2)
+                petal.lineWidth = 1.2
+                petal.stroke()
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        case .gemini, .colab:
+            // Gemini 4-point sparkle star
+            let r: CGFloat = 6.5
+            let c: CGFloat = 1.15
+            let star = NSBezierPath()
+            star.move(to: NSPoint(x: cx, y: cy + r))
+            star.curve(to: NSPoint(x: cx + r, y: cy),
+                       controlPoint1: NSPoint(x: cx + c * 0.4, y: cy + c * 1.4),
+                       controlPoint2: NSPoint(x: cx + c * 1.4, y: cy + c * 0.4))
+            star.curve(to: NSPoint(x: cx, y: cy - r),
+                       controlPoint1: NSPoint(x: cx + c * 1.4, y: cy - c * 0.4),
+                       controlPoint2: NSPoint(x: cx + c * 0.4, y: cy - c * 1.4))
+            star.curve(to: NSPoint(x: cx - r, y: cy),
+                       controlPoint1: NSPoint(x: cx - c * 0.4, y: cy - c * 1.4),
+                       controlPoint2: NSPoint(x: cx - c * 1.4, y: cy - c * 0.4))
+            star.curve(to: NSPoint(x: cx, y: cy + r),
+                       controlPoint1: NSPoint(x: cx - c * 1.4, y: cy + c * 0.4),
+                       controlPoint2: NSPoint(x: cx - c * 0.4, y: cy + c * 1.4))
+            star.close()
+            star.fill()
+        case .antigravity:
+            // Antigravity rising arch / stylized A mark
+            let arch = NSBezierPath()
+            arch.lineWidth = 1.75
+            arch.lineCapStyle = .round
+            arch.lineJoinStyle = .round
+            arch.move(to: NSPoint(x: 2.6, y: 2.3))
+            arch.line(to: NSPoint(x: cx, y: 13.0))
+            arch.line(to: NSPoint(x: 12.4, y: 2.3))
+            arch.stroke()
+            let wave = NSBezierPath()
+            wave.lineWidth = 1.55
+            wave.lineCapStyle = .round
+            wave.move(to: NSPoint(x: 4.5, y: 5.8))
+            wave.curve(to: NSPoint(x: 10.5, y: 5.8),
+                       controlPoint1: NSPoint(x: 6.4, y: 7.9),
+                       controlPoint2: NSPoint(x: 8.6, y: 7.9))
+            wave.stroke()
+        case .workBuddy:
+            // WorkBuddy terminal badge mark
+            let box = NSBezierPath(roundedRect: NSRect(x: 1.6, y: 2.3, width: 11.8, height: 10.4), xRadius: 2.3, yRadius: 2.3)
+            box.lineWidth = 1.35
+            box.stroke()
+            let prompt = NSBezierPath()
+            prompt.lineWidth = 1.35
+            prompt.lineCapStyle = .round
+            prompt.lineJoinStyle = .round
+            prompt.move(to: NSPoint(x: 4.3, y: 9.6))
+            prompt.line(to: NSPoint(x: 6.7, y: 7.5))
+            prompt.line(to: NSPoint(x: 4.3, y: 5.4))
+            prompt.move(to: NSPoint(x: 7.9, y: 5.5))
+            prompt.line(to: NSPoint(x: 10.7, y: 5.5))
+            prompt.stroke()
+        }
+        return true
+    }
+    image.isTemplate = true
+    cachedStatusBarIcons[provider] = image
+    return image
+}
+
 func colabQuotaRow(_ colab: ColabQuota, stale: Bool) -> NSView {
     let view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 88))
     let card = CardSurface(frame: NSRect(x: 12, y: 4, width: 296, height: 80))
@@ -738,6 +828,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     private var tokenUsageRange: DateInterval?
     private let antigravityUsageReader = AntigravityTokenUsageReader()
     private let antigravityUsageQueue = DispatchQueue(label: "local.codex.helper.antigravity-usage", qos: .utility)
+    private lazy var antigravityUsageSync = CodexUsageSync(cloud: AntigravityTokenUsageReader.cloudDirectory, cache: AntigravityTokenUsageReader.cacheDirectory)
     var antigravityTokenUsage: CodexTokenUsageSnapshot?
     var antigravityTokenUsageError: String?
     var antigravityTokenUsageBusy = false
@@ -808,6 +899,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     }
     var usageCloudEnabled: Bool { featureDefaults.bool(forKey: "usageCloudEnabled") }
     private var usageDevice: String? { featureDefaults.string(forKey: "usageDevice") }
+    private var antigravityUsageDevice: String? { featureDefaults.string(forKey: "antigravityUsageDevice") }
     var workBuddyRouteAvailable: Bool { workBuddyEnabled && workBuddyCLIInstalled }
     var autoCheckin: Bool {
         UserDefaults.standard.bool(forKey: "workBuddyAutoCheckin")
@@ -957,14 +1049,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         antigravityTokenUsageBusy = true
         let requestedRange = antigravityTokenUsageRange
         let requestedWeek = antigravityQuota?.weeklyRange()
+        let requestedCloud = usageCloudEnabled
+        let requestedDevice = antigravityUsageDevice
         antigravityUsageQueue.async {
             let result = Result {
-                try self.antigravityUsageReader.read(weeklyRange: requestedWeek, range: requestedRange)
+                try self.antigravityUsageReader.read(
+                    weeklyRange: requestedWeek,
+                    range: requestedRange,
+                    sync: requestedCloud ? self.antigravityUsageSync : nil,
+                    device: requestedDevice
+                )
             }
             DispatchQueue.main.async {
                 self.antigravityTokenUsageBusy = false
                 guard self.antigravityTokenUsageRange == requestedRange,
-                      self.antigravityQuota?.weeklyRange() == requestedWeek else {
+                      self.antigravityQuota?.weeklyRange() == requestedWeek,
+                      self.usageCloudEnabled == requestedCloud,
+                      self.antigravityUsageDevice == requestedDevice else {
                     self.refreshAntigravityTokenUsage()
                     return
                 }
@@ -1146,7 +1247,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             .baselineOffset: -5,
             .paragraphStyle: paragraph
         ]
-        status.length = ceil(title.components(separatedBy: "\n").map { ($0 as NSString).size(withAttributes: attributes).width }.max() ?? 24) + 4
+        let icon = providerStatusBarIcon(for: activeProvider)
+        let textWidth = ceil(title.components(separatedBy: "\n").map { ($0 as NSString).size(withAttributes: attributes).width }.max() ?? 24)
+        status.length = textWidth + icon.size.width + 10
+        status.button?.image = icon
+        status.button?.imagePosition = .imageLeft
+        status.button?.imageHugsTitle = true
         status.button?.alignment = .center
         status.button?.attributedTitle = NSAttributedString(string: title, attributes: attributes)
         status.button?.toolTip = toolTip
@@ -1288,6 +1394,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     if activeProvider == .antigravity {
         section("费用估算 · USD")
         if let agyUsage = antigravityTokenUsage {
+            if usageCloudEnabled {
+                let name = antigravityUsageDevice.flatMap { id in agyUsage.devices.first { $0.id == id }?.name } ?? (antigravityUsageDevice == nil ? "全部设备" : "设备暂不可用")
+                let scope = NSMenuItem(title: "统计来源：\(name)", action: nil, keyEquivalent: "")
+                let choices = NSMenu()
+                let all = NSMenuItem(title: "全部设备（去重合并）", action: #selector(selectAntigravityUsageDevice(_:)), keyEquivalent: "")
+                all.target = self
+                all.state = antigravityUsageDevice == nil ? .on : .off
+                choices.addItem(all)
+                for device in agyUsage.devices {
+                    let item = NSMenuItem(title: device.name + (device.id == antigravityUsageSync.deviceID ? "（本机）" : ""),
+                                          action: #selector(selectAntigravityUsageDevice(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = device.id
+                    item.state = antigravityUsageDevice == device.id ? .on : .off
+                    choices.addItem(item)
+                    info(device.updated.map { "数据更新于 " + $0.formatted(date: .numeric, time: .standard) } ?? "暂无已同步记录", in: choices)
+                }
+                scope.submenu = choices
+                menu.addItem(scope)
+                if let message = agyUsage.syncMessage { info(message) }
+            }
             for period in agyUsage.periods {
                 if period.name == "当前周额度", period.interval != antigravityQuota?.weeklyRange() { continue }
                 guard CodexTokenPricing.dollars(period.estimatedUSD) != "$0.00" else { continue }
@@ -1305,10 +1432,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 }) {
                     let costs = period.costs[group] ?? CodexTokenCosts()
                     let price = CodexTokenPricing.dollars(costs.total)
-                    let modelItem = NSMenuItem(title: "\(group.model) · \(price)", action: nil, keyEquivalent: "")
+                    let performance = period.performance[group] ?? CodexOutputPerformance()
+                    let modelItem = NSMenuItem(title: "\(group.model) · \(price) · \(performance.label)", action: nil, keyEquivalent: "")
                     let details = NSMenu()
                     details.autoenablesItems = false
-                    for text in costs.rows(amounts: amounts) + ["缓存已计入输入", "推理已计入输出"] {
+                    for text in [performance.label, performance.sampleLabel] + costs.rows(amounts: amounts) + ["缓存已计入输入", "推理已计入输出"] {
                         let row = NSMenuItem(title: text, action: nil, keyEquivalent: "")
                         row.isEnabled = false
                         details.addItem(row)
@@ -1957,6 +2085,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         render()
     }
 
+    @objc func selectAntigravityUsageDevice(_ sender: NSMenuItem) {
+        featureDefaults.set(sender.representedObject as? String, forKey: "antigravityUsageDevice")
+        antigravityTokenUsage = nil
+        refreshAntigravityTokenUsage()
+        render()
+    }
+
     @objc func clearTokenDateRange() {
         if activeProvider == .antigravity {
             antigravityTokenUsageRange = nil
@@ -2124,6 +2259,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         }
         tokenUsage = nil
         refreshTokenUsage()
+        antigravityTokenUsage = nil
+        refreshAntigravityTokenUsage()
         field.stringValue = String(Int(value))
         resetTimer()
         if enabled, workBuddyCLIInstalled {
@@ -2365,14 +2502,24 @@ if CommandLine.arguments.contains("--self-test") {
     print("PASS: 配额解析、Google AI Pro（Gemini / Antigravity / Colab）、本地 Token 统计、账号限流识别、WorkBuddy Chat 转发与 T3 Code 导入")
 } else if CommandLine.arguments.contains("--check-antigravity-usage") {
     let quota = try? AntigravityQuotaReader.readQuota()
-    let snapshot = try AntigravityTokenUsageReader().read(weeklyRange: quota?.weeklyRange())
+    let cloud = UserDefaults.standard.bool(forKey: "usageCloudEnabled")
+        ? CodexUsageSync(cloud: AntigravityTokenUsageReader.cloudDirectory, cache: AntigravityTokenUsageReader.cacheDirectory)
+        : nil
+    let snapshot = try AntigravityTokenUsageReader().read(
+        weeklyRange: quota?.weeklyRange(),
+        sync: cloud,
+        device: UserDefaults.standard.string(forKey: "antigravityUsageDevice")
+    )
     print("Antigravity 本机 Token 用量 · \(snapshot.timeZone)")
+    if let message = snapshot.syncMessage { print(message) }
     for warning in snapshot.usageWarnings { print("⚠ " + warning) }
+    for device in snapshot.devices { print("设备：\(device.name)；数据更新：\(device.updated?.description ?? "暂无")") }
     for period in snapshot.periods {
         print("\(period.name)：\(CodexTokenPricing.dollars(period.estimatedUSD))；\(try period.total.total) tokens")
         for (group, amounts) in period.models.sorted(by: { $0.key.model < $1.key.model }) {
             let costs = period.costs[group] ?? CodexTokenCosts()
-            print("  \(group.model)：\(CodexTokenPricing.dollars(costs.total))；" + costs.rows(amounts: amounts).joined(separator: "；"))
+            let performance = period.performance[group] ?? CodexOutputPerformance()
+            print("  \(group.model)：\(CodexTokenPricing.dollars(costs.total))；\(performance.label)；\(performance.sampleLabel)；" + costs.rows(amounts: amounts).joined(separator: "；"))
         }
     }
     print("读取失败：\(snapshot.unreadableFiles)；跳过异常或缺失记录：\(snapshot.skippedEvents)")
