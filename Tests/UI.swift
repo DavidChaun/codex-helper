@@ -233,8 +233,15 @@ struct UICheck {
         agyPeriod.costs[agyGroup] = AntigravityPricing.breakdown(model: "gemini-3.1-pro", amounts: agyAmounts)
         delegate.setAntigravityUsageForUICheck(CodexTokenUsageSnapshot(periods: [agyPeriod], updated: now, timeZone: "Asia/Shanghai", unreadableFiles: 0, skippedEvents: 0))
         delegate.selectProvider(.antigravity)
+        precondition(delegate.status.button?.attributedTitle.string == "5h: 90%\n1w: 80%",
+                     "Switching to Antigravity must default to Gemini Models in status bar")
+        precondition(delegate.status.menu!.items.contains { $0.title == "Show Gemini in Bar" && $0.state == .off && ($0.attributedTitle?.string.hasSuffix("✓") == true) })
+        precondition(delegate.status.menu!.items.contains { $0.title == "Show Claude and GPT in Bar" && $0.state == .off && ($0.attributedTitle?.string.hasSuffix("✓") == false) })
+        precondition(delegate.status.menu!.items.contains { $0.title == "额度面板…" })
+        let otherBarItem = delegate.status.menu!.items.first { $0.title == "Show Claude and GPT in Bar" }!
+        delegate.selectAntigravityStatusBarGroup(otherBarItem)
         precondition(delegate.status.button?.attributedTitle.string == "5h: 45%\n1w: 60%",
-                     "Switching to Antigravity must show tightest 5h/1w windows in status bar")
+                     "Selecting Show Claude and GPT in Bar must show Claude & GPT windows in status bar")
         precondition(delegate.status.menu!.items.contains { $0.title == "费用估算 · USD" })
         precondition(delegate.status.menu!.items.contains { $0.title.hasPrefix("今日 · $0.33") })
         precondition(!delegate.status.menu!.items.contains { $0.title.contains("刷新 Antigravity") })

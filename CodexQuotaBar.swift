@@ -1274,6 +1274,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     var usageCloudEnabled: Bool { featureDefaults.bool(forKey: "usageCloudEnabled") }
     private var usageDevice: String? { featureDefaults.string(forKey: "usageDevice") }
     private var antigravityUsageDevice: String? { featureDefaults.string(forKey: "antigravityUsageDevice") }
+    var antigravityStatusBarGroup: AntigravityStatusBarGroup {
+        get { AntigravityStatusBarGroup(rawValue: featureDefaults.string(forKey: AntigravityStatusBarGroup.defaultsKey) ?? "") ?? .gemini }
+        set { featureDefaults.set(newValue.rawValue, forKey: AntigravityStatusBarGroup.defaultsKey) }
+    }
     var workBuddyRouteAvailable: Bool { workBuddyEnabled && workBuddyCLIInstalled }
     var autoCheckin: Bool {
         UserDefaults.standard.bool(forKey: "workBuddyAutoCheckin")
@@ -1375,6 +1379,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         }
     }
 
+    @objc func selectAntigravityStatusBarGroup(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let group = AntigravityStatusBarGroup(rawValue: raw) else { return }
+        antigravityStatusBarGroup = group
+        render()
+    }
+
+    private func dashboardInputs() -> (codex: UsageDashboard.ProviderInput, antigravity: UsageDashboard.ProviderInput) {
+        let codex = UsageDashboard.ProviderInput(
+            id: "codex",
+            name: "Codex",
+            quota: quota,
+            quotaUpdated: updated,
+            snapshot: tokenUsage,
+            selectedDeviceID: usageDevice,
+            cloudEnabled: usageCloudEnabled,
+            error: tokenUsageError ?? error
+        )
+        let antigravity = UsageDashboard.ProviderInput(
+            id: "antigravity",
+            name: "Antigravity",
+            quota: antigravityQuota,
+            quotaUpdated: antigravityUpdated,
+            snapshot: antigravityTokenUsage,
+            selectedDeviceID: antigravityUsageDevice,
+            cloudEnabled: usageCloudEnabled,
+            error: antigravityTokenUsageError ?? antigravityError
+        )
+        return (codex, antigravity)
+    }
+
+    @objc func openUsageDashboard() {
+        let activeID = activeProvider == .antigravity ? "antigravity" : "codex"
+        let inputs = dashboardInputs()
+        UsageDashboard.open(activeProviderID: activeID, codex: inputs.codex, antigravity: inputs.antigravity)
+    }
+
+    private func syncUsageDashboardIfActive() {
+        let activeID = activeProvider == .antigravity ? "antigravity" : "codex"
+        let inputs = dashboardInputs()
+        UsageDashboard.syncIfActive(activeProviderID: activeID, codex: inputs.codex, antigravity: inputs.antigravity)
+    }
+
     @objc func refreshGemini() {
         guard !geminiRefreshing else { return }
         geminiRefreshing = true
@@ -1453,6 +1500,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 case .failure(let error):
                     self.antigravityTokenUsageError = error.localizedDescription
                 }
+                self.syncUsageDashboardIfActive()
                 self.render()
             }
         }
@@ -1555,6 +1603,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 case .failure(let error):
                     self.tokenUsageError = error.localizedDescription
                 }
+                self.syncUsageDashboardIfActive()
                 self.render()
             }
         }
@@ -1606,7 +1655,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             let stale = state.error != nil || (state.updated.map { Date().timeIntervalSince($0) > max(30, refreshInterval * 3) } ?? false)
             let barBody: String
             if let activeQuota = state.quota {
-                barBody = activeProvider == .codex ? activeQuota.statusBarTitle : activeQuota.constrainedStatusBarTitle
+                switch activeProvider {
+                case .codex: barBody = activeQuota.statusBarTitle
+                case .antigravity: barBody = activeQuota.antigravityStatusBarTitle(for: antigravityStatusBarGroup)
+                default: barBody = activeQuota.constrainedStatusBarTitle
+                }
             } else {
                 barBody = state.refreshing ? "正在\n读取" : "额度\n不可用"
             }
@@ -1676,6 +1729,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             item.isEnabled = false
             (destination ?? menu).addItem(item)
             return item
+        }
+        @discardableResult func mutedLine(_ text: String, in destination: NSMenu? = nil) -> NSMenuItem {
+            let item = NSMenuItem(title: text, action: nil, keyEquivalent: "")
+            item.attributedTitle = NSAttributedString(string: text, attributes: [
+                .font: NSFont.systemFont(ofSize: 12),
+                .foregroundColor: NSColor.secondaryLabelColor
+            ])
+            item.isEnabled = false
+            (destination ?? menu).addItem(item)
+            return item
+        }
+        func alignedPeriodTitle(_ name: String, amount: String) -> NSAttributedString {
+            let p = NSMutableParagraphStyle()
+            p.tabStops = [NSTextTab(textAlignment: .right, location: 238, options: [:])]
+            let str = NSMutableAttributedString(string: "\(name)\t\(amount)", attributes: [
+                .font: NSFont.menuFont(ofSize: 13),
+                .paragraphStyle: p
+            ])
+            let amountLen = (amount as NSString).length
+            str.addAttribute(.font, value: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold),
+                             range: NSRange(location: str.length - amountLen, length: amountLen))
+            return str
+        }
+        func rightCheckTitle(_ text: String, checked: Bool) -> NSAttributedString {
+            let p = NSMutableParagraphStyle()
+            p.tabStops = [NSTextTab(textAlignment: .right, location: 238, options: [:])]
+            let full = checked ? "\(text)\t✓" : text
+            let str = NSMutableAttributedString(string: full, attributes: [
+                .font: NSFont.menuFont(ofSize: 13),
+                .paragraphStyle: p
+            ])
+            if checked {
+                str.addAttributes([
+                    .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                    .foregroundColor: NSColor.controlAccentColor
+                ], range: NSRange(location: str.length - 1, length: 1))
+            }
+            return str
         }
         func installPrompt(_ title: String, copyText: String) {
             let item = NSMenuItem(title: title, action: #selector(copyInstallInstruction(_:)), keyEquivalent: "")
@@ -1769,7 +1860,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             }
         }
     if activeProvider == .antigravity {
+        let showGemini = NSMenuItem(title: "Show Gemini in Bar", action: #selector(selectAntigravityStatusBarGroup(_:)), keyEquivalent: "")
+        showGemini.target = self
+        showGemini.representedObject = AntigravityStatusBarGroup.gemini.rawValue
+        showGemini.attributedTitle = rightCheckTitle("Show Gemini in Bar", checked: antigravityStatusBarGroup == .gemini)
+        menu.addItem(showGemini)
+        let showOther = NSMenuItem(title: "Show Claude and GPT in Bar", action: #selector(selectAntigravityStatusBarGroup(_:)), keyEquivalent: "")
+        showOther.target = self
+        showOther.representedObject = AntigravityStatusBarGroup.other.rawValue
+        showOther.attributedTitle = rightCheckTitle("Show Claude and GPT in Bar", checked: antigravityStatusBarGroup == .other)
+        menu.addItem(showOther)
+        menu.addItem(.separator())
         section("费用估算 · USD")
+        var addedAgyDashboard = false
+        func addAgyDashboardItem() {
+            guard !addedAgyDashboard else { return }
+            addedAgyDashboard = true
+            let panel = NSMenuItem(title: "额度面板…", action: #selector(openUsageDashboard), keyEquivalent: "")
+            panel.target = self
+            menu.addItem(panel)
+        }
         if let agyUsage = antigravityTokenUsage {
             if usageCloudEnabled {
                 let name = antigravityUsageDevice.flatMap { id in agyUsage.devices.first { $0.id == id }?.name } ?? (antigravityUsageDevice == nil ? "全部设备" : "设备暂不可用")
@@ -1790,17 +1900,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 }
                 scope.submenu = choices
                 menu.addItem(scope)
-                if let message = agyUsage.syncMessage { info(message) }
             }
             for period in agyUsage.periods {
                 if period.name == "当前周额度", period.interval != antigravityQuota?.weeklyRange() { continue }
                 guard CodexTokenPricing.dollars(period.estimatedUSD) != "$0.00" else { continue }
                 let amount = CodexTokenPricing.dollars(period.estimatedUSD)
                 let item = NSMenuItem(title: "\(period.name) · \(amount)", action: nil, keyEquivalent: "")
-                let title = NSMutableAttributedString(string: "\(period.name)   \(amount)")
-                title.addAttribute(.font, value: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold),
-                                   range: NSRange(location: title.length - (amount as NSString).length, length: (amount as NSString).length))
-                item.attributedTitle = title
+                item.attributedTitle = alignedPeriodTitle(period.name, amount: amount)
                 let periodMenu = NSMenu()
                 periodMenu.autoenablesItems = false
                 for (group, amounts) in period.models.sorted(by: {
@@ -1835,17 +1941,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 }
                 info(intervalText, in: periodMenu)
                 menu.addItem(item)
+                if period.name == "当前周额度" { addAgyDashboardItem() }
             }
-            if agyUsage.periods.allSatisfy({ CodexTokenPricing.dollars($0.estimatedUSD) == "$0.00" }) { info("暂无可展示的计价用量") }
-            info("更新于 \(agyUsage.updated.formatted(date: .omitted, time: .standard))")
-            if agyUsage.unreadableFiles > 0 { info("⚠ \(agyUsage.unreadableFiles) 个会话库未能读取，统计可能不完整") }
-            if agyUsage.skippedEvents > 0 { info("⚠ \(agyUsage.skippedEvents) 条记录缺失或异常，已跳过") }
-            for warning in agyUsage.usageWarnings { info("⚠ " + warning) }
+            if agyUsage.periods.allSatisfy({ CodexTokenPricing.dollars($0.estimatedUSD) == "$0.00" }) { mutedLine("暂无可展示的计价用量") }
+            addAgyDashboardItem()
+            mutedLine("更新于 \(agyUsage.updated.formatted(date: .omitted, time: .standard))")
         } else if antigravityTokenUsageError == nil {
-            info(antigravityTokenUsageBusy ? "正在计算本地用量…" : "暂无本地用量数据")
-        }
-        if let agyErr = antigravityTokenUsageError {
-            info("⚠ Token 统计：" + agyErr + (antigravityTokenUsage == nil ? "" : "（保留上次结果）"))
+            mutedLine(antigravityTokenUsageBusy ? "正在计算本地用量…" : "暂无本地用量数据")
         }
         let dateQuery = NSMenuItem(title: "按日期区间查询…", action: #selector(showTokenDateRange), keyEquivalent: "")
         dateQuery.target = self
@@ -1859,6 +1961,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     }
     if activeProvider == .codex {
         section("费用估算 · USD")
+        var addedCodexDashboard = false
+        func addCodexDashboardItem() {
+            guard !addedCodexDashboard else { return }
+            addedCodexDashboard = true
+            let panel = NSMenuItem(title: "额度面板…", action: #selector(openUsageDashboard), keyEquivalent: "")
+            panel.target = self
+            menu.addItem(panel)
+        }
         if let tokenUsage {
             if usageCloudEnabled {
                 let name = usageDevice.flatMap { id in tokenUsage.devices.first { $0.id == id }?.name } ?? (usageDevice == nil ? "全部设备" : "设备暂不可用")
@@ -1879,17 +1989,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 }
                 scope.submenu = choices
                 menu.addItem(scope)
-                if let message = tokenUsage.syncMessage { info(message) }
             }
             for period in tokenUsage.periods {
                 if period.name == "当前周额度", period.interval != quota?.weeklyRange() { continue }
                 guard CodexTokenPricing.dollars(period.estimatedUSD) != "$0.00" else { continue }
-                let item = NSMenuItem(title: "\(period.name) · \(CodexTokenPricing.dollars(period.estimatedUSD))", action: nil, keyEquivalent: "")
                 let amount = CodexTokenPricing.dollars(period.estimatedUSD)
-                let title = NSMutableAttributedString(string: "\(period.name)   \(amount)")
-                title.addAttribute(.font, value: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold),
-                                   range: NSRange(location: title.length - (amount as NSString).length, length: (amount as NSString).length))
-                item.attributedTitle = title
+                let item = NSMenuItem(title: "\(period.name) · \(amount)", action: nil, keyEquivalent: "")
+                item.attributedTitle = alignedPeriodTitle(period.name, amount: amount)
                 let periodMenu = NSMenu()
                 periodMenu.autoenablesItems = false
                 for (group, amounts) in period.models.sorted(by: {
@@ -1930,17 +2036,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                     if cycle.reconstructed { info("周期边界按观测记录还原；用量以保留记录为准", in: periodMenu) }
                 }
                 menu.addItem(item)
+                if period.name == "当前周额度" { addCodexDashboardItem() }
             }
-            if tokenUsage.periods.allSatisfy({ CodexTokenPricing.dollars($0.estimatedUSD) == "$0.00" }) { info("暂无可展示的计价用量") }
-            if quota?.weeklyRange() == nil { info("当前周额度 · 周期暂不可用") }
-            info("更新于 \(tokenUsage.updated.formatted(date: .omitted, time: .standard))")
-            if tokenUsage.unreadableFiles > 0 { info("⚠ \(tokenUsage.unreadableFiles) 个文件未能读取，统计可能不完整") }
-            if tokenUsage.skippedEvents > 0 { info("⚠ \(tokenUsage.skippedEvents) 条用量缺失或异常，已跳过") }
-            for warning in tokenUsage.usageWarnings { info("⚠ " + warning) }
+            if tokenUsage.periods.allSatisfy({ CodexTokenPricing.dollars($0.estimatedUSD) == "$0.00" }) { mutedLine("暂无可展示的计价用量") }
+            addCodexDashboardItem()
+            if quota?.weeklyRange() == nil { mutedLine("当前周额度 · 周期暂不可用") }
+            mutedLine("更新于 \(tokenUsage.updated.formatted(date: .omitted, time: .standard))")
         } else if tokenUsageError == nil {
-            info(tokenUsageBusy ? "正在计算本地用量…" : "暂无本地用量数据")
+            mutedLine(tokenUsageBusy ? "正在计算本地用量…" : "暂无本地用量数据")
         }
-        if let tokenUsageError { info("⚠ Token 统计：" + tokenUsageError + (tokenUsage == nil ? "" : "（保留上次结果）")) }
         let dateQuery = NSMenuItem(title: "按日期区间查询…", action: #selector(showTokenDateRange), keyEquivalent: "")
         dateQuery.target = self
         menu.addItem(dateQuery)
@@ -2093,7 +2197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         menu.addItem(settings)
         let debug = NSMenuItem(title: "Debug Mode", action: #selector(toggleDebugMode), keyEquivalent: "")
         debug.target = self
-        debug.state = ProxyDebugLog.enabled ? .on : .off
+        debug.attributedTitle = rightCheckTitle("Debug Mode", checked: ProxyDebugLog.enabled)
         debug.toolTip = "仅本次运行有效；记录完整请求文本到 ~/Downloads/CodexHelper-Debug，可能包含私人内容"
         menu.addItem(debug)
         if ProxyDebugLog.enabled {

@@ -36,6 +36,13 @@ enum QuotaProvider: String, CaseIterable {
     }
 }
 
+enum AntigravityStatusBarGroup: String {
+    case gemini
+    case other
+
+    static let defaultsKey = "antigravityStatusBarGroup"
+}
+
 // MARK: - Shared Google AI Quota Errors
 
 enum GoogleQuotaError: LocalizedError, Equatable {
@@ -1189,6 +1196,29 @@ extension Quota {
         let tightest = allWindows.min { $0.remaining < $1.remaining }!
         return "\(tightest.shortLabel)\n\(tightest.remaining)%"
     }
+
+    /// Formats status bar title for a single Antigravity model group (Gemini vs Claude/GPT).
+    func antigravityStatusBarTitle(for group: AntigravityStatusBarGroup) -> String {
+        guard !buckets.isEmpty else { return "额度暂无" }
+        let matched: Bucket?
+        switch group {
+        case .gemini:
+            matched = buckets.first { id, bucket in
+                let text = (id + " " + (bucket.limitName ?? "")).lowercased()
+                return text.contains("gemini")
+            }?.1 ?? buckets.first?.1
+        case .other:
+            matched = buckets.first { id, bucket in
+                let text = (id + " " + (bucket.limitName ?? "")).lowercased()
+                return text.contains("claude") || text.contains("gpt") || text.contains("3p") || text.contains("other")
+            }?.1 ?? (buckets.count > 1 ? buckets[1].1 : buckets.first?.1)
+        }
+        guard let windows = matched?.windows, !windows.isEmpty else { return "额度暂无" }
+        if windows.count == 1 {
+            return "\(windows[0].shortLabel)\n\(windows[0].remaining)%"
+        }
+        return windows.map { "\($0.shortLabel): \($0.remaining)%" }.joined(separator: "\n")
+    }
 }
 
 // MARK: - Self Tests
@@ -1225,6 +1255,8 @@ enum GoogleAIQuotaSelfTest {
         precondition(agyQuota.buckets[1].1.primary?.remaining == 45)
         precondition(agyQuota.buckets[1].1.secondary?.remaining == 0, "Omitted proto3 remainingFraction with resetTime must parse as 0%")
         precondition(agyQuota.constrainedStatusBarTitle == "5h: 45%\n1w: 0%", "Multi-group bar title must show tightest 5h and 1w windows")
+        precondition(agyQuota.antigravityStatusBarTitle(for: .gemini) == "5h: 88%\n1w: 62%")
+        precondition(agyQuota.antigravityStatusBarTitle(for: .other) == "5h: 45%\n1w: 0%")
 
         // 2. Gemini Web GraphQL (with Google XSSI prefix)
         let geminiWebJSON = ")]}'\n" + #"""

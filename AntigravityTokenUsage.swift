@@ -446,9 +446,15 @@ final class AntigravityTokenUsageReader {
         let records = shared?.records ?? CodexUsageRecord.merged(localRecords, warnings: &syncWarnings)
 
         let querySince = periods.map { $0.interval.start }.min()!
+        let dayFormatter = DateFormatter()
+        dayFormatter.calendar = calendar
+        dayFormatter.timeZone = timeZone
+        dayFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dayFormatter.dateFormat = "yyyy-MM-dd"
         var unpricedModels = Set<String>()
         for record in records where record.occurredAt >= querySince.timeIntervalSince1970 && record.occurredAt <= now.timeIntervalSince1970 {
             let date = Date(timeIntervalSince1970: record.occurredAt)
+            let dayKey = dayFormatter.string(from: date)
             let group = CodexTokenUsageGroup(model: record.model, tier: .standard)
             let costs = AntigravityPricing.breakdown(model: record.model, amounts: record.amounts)
             if costs.serviceTiers.contains("未收录费率") {
@@ -458,6 +464,15 @@ final class AntigravityTokenUsageReader {
                 periods[index].models[group] = try (periods[index].models[group] ?? CodexTokenAmounts()).adding(record.amounts)
                 periods[index].costs[group] = (periods[index].costs[group] ?? CodexTokenCosts()).adding(costs)
                 periods[index].performance[group, default: CodexOutputPerformance()].include(record)
+                var day = periods[index].daily[dayKey] ?? CodexDailyUsage()
+                day.usd += costs.total
+                day.input += record.amounts.input
+                day.cached += record.amounts.cached ?? 0
+                day.cacheWrite += record.amounts.cacheWrite ?? 0
+                day.output += record.amounts.output
+                day.reasoning += record.amounts.reasoning ?? 0
+                day.requests += 1
+                periods[index].daily[dayKey] = day
             }
         }
 

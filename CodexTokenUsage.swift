@@ -153,6 +153,17 @@ enum CodexTokenPricing {
     }
 }
 
+struct CodexDailyUsage {
+    var usd: Decimal = 0
+    var input: Int64 = 0
+    var cached: Int64 = 0
+    var cacheWrite: Int64 = 0
+    var output: Int64 = 0
+    var reasoning: Int64 = 0
+    var requests: Int = 0
+    var totalTokens: Int64 { input + output }
+}
+
 struct CodexTokenUsagePeriod {
     let name: String
     let interval: DateInterval
@@ -160,6 +171,7 @@ struct CodexTokenUsagePeriod {
     var models: [CodexTokenUsageGroup: CodexTokenAmounts] = [:]
     var costs: [CodexTokenUsageGroup: CodexTokenCosts] = [:]
     var performance: [CodexTokenUsageGroup: CodexOutputPerformance] = [:]
+    var daily: [String: CodexDailyUsage] = [:]
     var estimatedUSD: Decimal { costs.values.reduce(0) { $0 + $1.total } }
     var total: CodexTokenAmounts {
         get throws { try models.values.reduce(CodexTokenAmounts()) { try $0.adding($1) } }
@@ -514,9 +526,15 @@ final class CodexTokenUsageReader {
         let shared = sync?.exchange(local: raw, selectedDevice: device, now: now)
         let records = shared?.records ?? CodexUsageRecord.merged(raw, warnings: &warnings)
         let rates = CodexTokenPricing.currentRates
+        let dayFormatter = DateFormatter()
+        dayFormatter.calendar = calendar
+        dayFormatter.timeZone = timeZone
+        dayFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dayFormatter.dateFormat = "yyyy-MM-dd"
         var unpricedModels = Set<String>()
         for record in records where record.occurredAt >= querySince.timeIntervalSince1970 && record.occurredAt <= now.timeIntervalSince1970 {
             let date = Date(timeIntervalSince1970: record.occurredAt)
+            let dayKey = dayFormatter.string(from: date)
             let group = CodexTokenUsageGroup(model: record.model, tier: CodexTokenTier(record.serviceTier))
             let costs = CodexTokenPricing.breakdown(model: record.model, amounts: record.amounts,
                                                    serviceTier: record.serviceTier, rates: rates)
@@ -525,6 +543,15 @@ final class CodexTokenUsageReader {
                 periods[index].models[group] = try (periods[index].models[group] ?? CodexTokenAmounts()).adding(record.amounts)
                 periods[index].costs[group] = (periods[index].costs[group] ?? CodexTokenCosts()).adding(costs)
                 periods[index].performance[group, default: CodexOutputPerformance()].include(record)
+                var day = periods[index].daily[dayKey] ?? CodexDailyUsage()
+                day.usd += costs.total
+                day.input += record.amounts.input
+                day.cached += record.amounts.cached ?? 0
+                day.cacheWrite += record.amounts.cacheWrite ?? 0
+                day.output += record.amounts.output
+                day.reasoning += record.amounts.reasoning ?? 0
+                day.requests += 1
+                periods[index].daily[dayKey] = day
             }
         }
         if !unpricedModels.isEmpty { warnings.insert("费率待更新：" + unpricedModels.sorted().joined(separator: "、")) }
