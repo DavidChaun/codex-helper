@@ -557,13 +557,16 @@ final class AntigravityTokenUsageReader {
             else if field.number == 6 { firstChunk = ProtoWireDecoder.decodeTimestampSeconds(field.bytes) }
             else if field.number == 7 { endChunk = ProtoWireDecoder.decodeTimestampSeconds(field.bytes) }
         }
-        let streamDuration: Double?
-        if let firstChunk, let endChunk, endChunk > firstChunk {
-            streamDuration = endChunk - firstChunk
+        // End-to-end duration (start -> last chunk, including TTFT) to match CodexResponseTimingReader.
+        let totalDuration: Double?
+        if let start, let endChunk, endChunk > start {
+            totalDuration = endChunk - start
+        } else if let firstChunk, let endChunk, endChunk > firstChunk {
+            totalDuration = endChunk - firstChunk
         } else {
-            streamDuration = nil
+            totalDuration = nil
         }
-        return StepTiming(start: start, streamDuration: streamDuration)
+        return StepTiming(start: start, streamDuration: totalDuration)
     }
 
     private func decodeGenMetadata(_ data: Data, fileTag: String, rowIndex: Int64,
@@ -592,6 +595,7 @@ final class AntigravityTokenUsageReader {
         guard let chatModelBytes else { return nil }
         var usageBytes: Data?
         var chatTimestamp: Double?
+        var nativeTTFTSeconds: Double?
         var nativeStreamSeconds: Double?
         var configID: String?
         var modelEnum: String?
@@ -608,8 +612,11 @@ final class AntigravityTokenUsageReader {
                         chatTimestamp = ts
                     }
                 }
+            case (11, 2):
+                // Field 11 (google.protobuf.Duration): TTFT (wait before first token)
+                nativeTTFTSeconds = ProtoWireDecoder.decodeDurationSeconds(field.bytes)
             case (12, 2):
-                // Field 12 (google.protobuf.Duration): native streaming generation duration
+                // Field 12 (google.protobuf.Duration): streaming generation duration
                 nativeStreamSeconds = ProtoWireDecoder.decodeDurationSeconds(field.bytes)
             case (19, 2):
                 if let str = String(data: field.bytes, encoding: .utf8), !str.isEmpty {
@@ -686,7 +693,15 @@ final class AntigravityTokenUsageReader {
         let occurredAt = chatTimestamp
             ?? stepIndices.compactMap { stepTimings[$0]?.start }.min()
             ?? fallbackTimestamp
-        let candidateDuration = nativeStreamSeconds
+        // End-to-end response duration = TTFT (Field 11) + streaming duration (Field 12), matching Codex.
+        let nativeTotalSeconds: Double?
+        if nativeTTFTSeconds != nil || nativeStreamSeconds != nil {
+            let sum = (nativeTTFTSeconds ?? 0) + (nativeStreamSeconds ?? 0)
+            nativeTotalSeconds = sum > 0 ? sum : nil
+        } else {
+            nativeTotalSeconds = nil
+        }
+        let candidateDuration = nativeTotalSeconds
             ?? stepIndices.compactMap { stepTimings[$0]?.streamDuration }.first
         let validResponseSeconds: Double?
         if let dur = candidateDuration, dur >= 0.05, totalOutput > 0, (Double(totalOutput) / dur) <= 10_000 {
@@ -741,17 +756,19 @@ final class AntigravityTokenUsageReader {
             + ProtoWireDecoder.encodeStringField(11, "resp-1")
         let kv1 = ProtoWireDecoder.encodeStringField(1, "model_enum")
             + ProtoWireDecoder.encodeStringField(2, "MODEL_PLACEHOLDER_M16")
-        // Native stream duration = 100s -> 10,000 output tokens / 100s = 100.0 tok/s
-        let dur100s = ProtoWireDecoder.encodeVarintField(1, 100)
+        // End-to-end duration = 20s TTFT + 80s stream = 100s -> 10,000 output tokens / 100s = 100.0 tok/s
+        let ttft20s = ProtoWireDecoder.encodeVarintField(1, 20)
+        let stream80s = ProtoWireDecoder.encodeVarintField(1, 80)
         let chat1 = ProtoWireDecoder.encodeBytesField(4, usage1)
-            + ProtoWireDecoder.encodeBytesField(12, dur100s)
+            + ProtoWireDecoder.encodeBytesField(11, ttft20s)
+            + ProtoWireDecoder.encodeBytesField(12, stream80s)
             + ProtoWireDecoder.encodeStringField(19, "gemini-pro-default")
             + ProtoWireDecoder.encodeBytesField(20, kv1)
         let gen1 = ProtoWireDecoder.encodeBytesField(1, chat1)
             + ProtoWireDecoder.encodeBytesField(2, ProtoWireDecoder.encodeVarint(0))
             + ProtoWireDecoder.encodeStringField(4, "conv-1:resp-1")
 
-        // Row 2: Claude Sonnet 4.6 via placeholder M35 with explicit ChatStartMetadata timestamp & 200s stream duration (50.0 tok/s)
+        // Row 2: Claude Sonnet 4.6 via placeholder M35 with explicit ChatStartMetadata timestamp & 50s TTFT + 150s stream = 200s (50.0 tok/s)
         // 100k uncached ($0.30) + 100k cached ($0.03) + 20k cacheWrite ($0.075) + 10k output ($0.15) = $0.555
         let usage2 = ProtoWireDecoder.encodeVarintField(2, 100_000)
             + ProtoWireDecoder.encodeVarintField(4, 20_000)
@@ -759,12 +776,14 @@ final class AntigravityTokenUsageReader {
             + ProtoWireDecoder.encodeVarintField(3, 10_000)
             + ProtoWireDecoder.encodeStringField(11, "resp-2")
         let startMeta2 = ProtoWireDecoder.encodeBytesField(4, tsProto)
-        let dur200s = ProtoWireDecoder.encodeVarintField(1, 200)
+        let ttft50s = ProtoWireDecoder.encodeVarintField(1, 50)
+        let stream150s = ProtoWireDecoder.encodeVarintField(1, 150)
         let kv2 = ProtoWireDecoder.encodeStringField(1, "model_enum")
             + ProtoWireDecoder.encodeStringField(2, "MODEL_PLACEHOLDER_M35")
         let chat2 = ProtoWireDecoder.encodeBytesField(4, usage2)
             + ProtoWireDecoder.encodeBytesField(9, startMeta2)
-            + ProtoWireDecoder.encodeBytesField(12, dur200s)
+            + ProtoWireDecoder.encodeBytesField(11, ttft50s)
+            + ProtoWireDecoder.encodeBytesField(12, stream150s)
             + ProtoWireDecoder.encodeBytesField(20, kv2)
         let gen2 = ProtoWireDecoder.encodeBytesField(1, chat2)
             + ProtoWireDecoder.encodeStringField(4, "conv-1:resp-2")
