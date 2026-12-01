@@ -1333,6 +1333,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         )
     }
 
+    private func resetTCCIfUpdatedAndRelaunch() -> Bool {
+        let appPath = Bundle.main.bundlePath
+        guard appPath.hasSuffix(".app"),
+              let bundleID = Bundle.main.bundleIdentifier,
+              let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String,
+              !build.isEmpty else {
+            return false
+        }
+        let key = "lastTCCResetBuild"
+        let lastBuild = featureDefaults.string(forKey: key)
+        guard lastBuild != build else { return false }
+        let hadPreviousInstall = lastBuild != nil || featureDefaults.bool(forKey: "migratedFromCodexHelperV1")
+        featureDefaults.set(build, forKey: key)
+        featureDefaults.synchronize()
+        guard hadPreviousInstall else { return false }
+        let helper = Process()
+        helper.executableURL = URL(fileURLWithPath: "/bin/sh")
+        helper.arguments = [
+            "-c",
+            "sleep 0.5; /usr/bin/tccutil reset All \"$1\" >/dev/null 2>&1 || true; /usr/bin/open \"$2\"",
+            "_",
+            bundleID,
+            appPath
+        ]
+        helper.standardInput = FileHandle.nullDevice
+        helper.standardOutput = FileHandle.nullDevice
+        helper.standardError = FileHandle.nullDevice
+        do {
+            try helper.run()
+            NSApp.terminate(nil)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         migrateLegacyCodexHelperIfNeeded()
         NotificationCenter.default.addObserver(self, selector: #selector(debugLogFailed(_:)),
@@ -1342,6 +1378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             NSApp.terminate(nil)
             return
         }
+        if resetTCCIfUpdatedAndRelaunch() { return }
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.cell?.wraps = true
         status.button?.cell?.usesSingleLineMode = false
