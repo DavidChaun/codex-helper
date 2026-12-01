@@ -302,9 +302,9 @@ enum AntigravityPricing {
 
 final class AntigravityTokenUsageReader {
     static let cloudDirectory = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs/Codex Helper/AntigravityUsage/v1", isDirectory: true)
+        .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs/AI Subscription Bar/AntigravityUsage/v1", isDirectory: true)
     static let cacheDirectory = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/Codex Helper/AntigravityUsageCache/v1", isDirectory: true)
+        .appendingPathComponent("Library/Application Support/AI Subscription Bar/AntigravityUsageCache/v1", isDirectory: true)
 
     struct TurnRecord {
         let dedupKey: String
@@ -495,7 +495,7 @@ final class AntigravityTokenUsageReader {
 
     private func parseConversationDB(_ dbURL: URL, fallbackTimestamp: Double) throws -> (turns: [TurnRecord], skipped: Int) {
         let fm = FileManager.default
-        let tempDir = fm.temporaryDirectory.appendingPathComponent("codex-helper-agy-db-\(UUID().uuidString)")
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("ai-subscription-bar-agy-db-\(UUID().uuidString)")
         try fm.createDirectory(at: tempDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: tempDir) }
 
@@ -732,7 +732,7 @@ final class AntigravityTokenUsageReader {
     // MARK: Self-Test
 
     static func selfTest() throws {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("codex-helper-agy-usage-test-\(UUID().uuidString)")
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ai-subscription-bar-agy-usage-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 

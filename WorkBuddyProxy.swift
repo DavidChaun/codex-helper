@@ -125,7 +125,7 @@ private final class ChatCompletionCollector {
 final class WorkBuddyProxy {
     static var port: Int { Int(proxyPort) }
 
-    private let queue = DispatchQueue(label: "local.codex-helper.workbuddy.proxy", qos: .utility)
+    private let queue = DispatchQueue(label: "local.aisubscriptionbar.workbuddy.proxy", qos: .utility)
     private let client: WorkBuddyClient
     private var listener: NWListener?
     private var routeState = ProxyRouteState()
@@ -218,7 +218,7 @@ final class WorkBuddyProxy {
     private func handle(_ connection: NWConnection, _ request: ProxyRequest) {
         switch proxyRoute(for: request.path) {
         case .health:
-            sendJSON(connection, ["status": "ok", "app": "Codex Helper", "port": Int(proxyPort),
+            sendJSON(connection, ["status": "ok", "app": "AI Subscription Bar", "port": Int(proxyPort),
                                   "workbuddy": routeState.workBuddy])
         case .workBuddy:
             handleWorkBuddy(connection, request)

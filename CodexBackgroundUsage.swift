@@ -121,7 +121,7 @@ extension CodexBackgroundUsageReader {
 
 final class CodexBackgroundUsageReader {
     static let defaultDirectory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/com.openai.codex")
-    static let defaultCache = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Codex Helper/BackgroundUsage/v1.json")
+    static let defaultCache = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/AI Subscription Bar/BackgroundUsage/v1.json")
     // shortcut: 元数据缓存最多 64MB；达到上限时改为按日期分片。
     private static let maxBytes = 64 * 1024 * 1024
     private struct State {

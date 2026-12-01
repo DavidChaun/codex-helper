@@ -411,7 +411,7 @@ enum AntigravityQuotaReader {
         env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
         env["BROWSER"] = "/usr/bin/false"
         process.environment = env
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("codex-helper-agy-\(UUID().uuidString)")
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ai-subscription-bar-agy-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
         process.currentDirectoryURL = tempDir
@@ -1484,7 +1484,7 @@ enum ChromeCookieReader {
 
     private static func readCookieHeader(from dbURL: URL, key: Data, hosts: [String]) -> String? {
         let fm = FileManager.default
-        let tempDir = fm.temporaryDirectory.appendingPathComponent("codex-helper-chrome-\(UUID().uuidString)")
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("ai-subscription-bar-chrome-\(UUID().uuidString)")
         do {
             try fm.createDirectory(at: tempDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         } catch { return nil }

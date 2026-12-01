@@ -7,7 +7,7 @@ struct UICheck {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let delegate = AppDelegate()
-        let defaults = UserDefaults(suiteName: "local.codex.helper.ui-check")!
+        let defaults = UserDefaults(suiteName: "local.aisubscriptionbar.ui-check")!
         defaults.setVolatileDomain(["workBuddyEnabled": false, "openCodexEnabled": false,
                                    "usageCloudEnabled": false],
                                   forName: UserDefaults.argumentDomain)

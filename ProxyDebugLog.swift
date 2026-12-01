@@ -3,14 +3,14 @@ import Foundation
 final class ProxyDebugLog {
     static let failureNotification = Notification.Name("ProxyDebugLogFailure")
     private static let lock = NSLock()
-    private static let queue = DispatchQueue(label: "local.codex-helper.debug-log", qos: .utility)
+    private static let queue = DispatchQueue(label: "local.aisubscriptionbar.debug-log", qos: .utility)
     private static var active = false
     static var enabled: Bool {
         get { lock.lock(); defer { lock.unlock() }; return active }
         set { lock.lock(); active = newValue; lock.unlock() }
     }
     static var directory: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/CodexHelper-Debug")
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/AISubscriptionBar-Debug")
     }
 
     let id: String

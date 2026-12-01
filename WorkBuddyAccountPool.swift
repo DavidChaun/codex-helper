@@ -61,15 +61,15 @@ private func upsertWorkBuddyAccount(_ account: WorkBuddyAccountRecord,
 }
 
 final class WorkBuddyAccountPool {
-    private let queue = DispatchQueue(label: "local.codex-helper.workbuddy.accounts")
+    private let queue = DispatchQueue(label: "local.aisubscriptionbar.workbuddy.accounts")
     private let directoryURL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/Codex Helper", isDirectory: true)
+        .appendingPathComponent("Library/Application Support/AI Subscription Bar", isDirectory: true)
     private lazy var configurationURL = directoryURL.appendingPathComponent("wb-accounts.plist")
     private var configuration: WorkBuddyAccountConfiguration
 
     init() {
         let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Codex Helper/wb-accounts.plist")
+            .appendingPathComponent("Library/Application Support/AI Subscription Bar/wb-accounts.plist")
         configuration = (try? PropertyListDecoder().decode(WorkBuddyAccountConfiguration.self,
                                                             from: Data(contentsOf: url))) ?? .init()
     }

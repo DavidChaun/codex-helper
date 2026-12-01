@@ -458,7 +458,7 @@ func runCommand(_ name: String, _ arguments: [String], timeout: TimeInterval? = 
     process.waitUntilExit()
     let text = String(decoding: data, as: UTF8.self)
     guard process.terminationStatus == 0 else {
-        throw NSError(domain: "CodexQuotaBar", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: text])
+        throw NSError(domain: "AISubscriptionBar", code: Int(process.terminationStatus), userInfo: [NSLocalizedDescriptionKey: text])
     }
     return text
 }
@@ -1194,14 +1194,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     var colabError: String?
     var colabRefreshing = false
     private let tokenUsageReader = CodexTokenUsageReader()
-    private let tokenUsageQueue = DispatchQueue(label: "local.codex.helper.token-usage", qos: .utility)
+    private let tokenUsageQueue = DispatchQueue(label: "local.aisubscriptionbar.token-usage", qos: .utility)
     private lazy var usageSync = CodexUsageSync()
     private var tokenUsage: CodexTokenUsageSnapshot?
     private var tokenUsageError: String?
     private var tokenUsageBusy = false
     private var tokenUsageRange: DateInterval?
     private let antigravityUsageReader = AntigravityTokenUsageReader()
-    private let antigravityUsageQueue = DispatchQueue(label: "local.codex.helper.antigravity-usage", qos: .utility)
+    private let antigravityUsageQueue = DispatchQueue(label: "local.aisubscriptionbar.antigravity-usage", qos: .utility)
     private lazy var antigravityUsageSync = CodexUsageSync(cloud: AntigravityTokenUsageReader.cloudDirectory, cache: AntigravityTokenUsageReader.cacheDirectory)
     var antigravityTokenUsage: CodexTokenUsageSnapshot?
     var antigravityTokenUsageError: String?
@@ -1236,7 +1236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     private var modelLatencies: [String: ModelLatency] = [:]
     private var menuTracking = false
     var featureDefaults = UserDefaults.standard
-    let importQueue = DispatchQueue(label: "local.codex.helper.t3-import")
+    let importQueue = DispatchQueue(label: "local.aisubscriptionbar.t3-import")
     var availableProviders: [QuotaProvider] {
         var list: [QuotaProvider] = [.codex, .gemini, .antigravity]
         if colabEnabled { list.append(.colab) }
@@ -1287,7 +1287,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         return saved == 0 ? 10 : min(3600, max(5, saved))
     }
 
+    private static func copyMissingFiles(from src: URL, to dst: URL) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: src.path) else { return }
+        try? fm.createDirectory(at: dst, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard let enumerator = fm.enumerator(at: src, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { return }
+        for case let item as URL in enumerator {
+            let rel = item.path.replacingOccurrences(of: src.path + "/", with: "")
+            guard !rel.isEmpty, rel != item.path else { continue }
+            let target = dst.appendingPathComponent(rel)
+            let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if isDir {
+                try? fm.createDirectory(at: target, withIntermediateDirectories: true)
+            } else if !fm.fileExists(atPath: target.path) {
+                try? fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? fm.copyItem(at: item, to: target)
+            }
+        }
+    }
+
+    private func migrateLegacyCodexHelperIfNeeded() {
+        let flagKey = "migratedFromCodexHelperV1"
+        guard !featureDefaults.bool(forKey: flagKey) else { return }
+        featureDefaults.set(true, forKey: flagKey)
+        if let legacy = UserDefaults(suiteName: "local.codex.quota-bar") {
+            let keys = [
+                "refreshInterval", "workBuddyEnabled", "openCodexEnabled", "usageCloudEnabled",
+                "colabEnabled", "chromeCookieEnabled", "googleCookie", "colabBaselineUnits",
+                QuotaProvider.defaultsKey, AntigravityStatusBarGroup.defaultsKey,
+                "usageDevice", "antigravityUsageDevice", "usageDeviceID",
+                "workBuddyAutoCheckin", "workBuddyLastAutoCheckins",
+                CodexQuotaHistory.defaultsKey, CodexTokenPricing.feedKey
+            ]
+            for key in keys where featureDefaults.object(forKey: key) == nil {
+                if let val = legacy.object(forKey: key) {
+                    featureDefaults.set(val, forKey: key)
+                }
+            }
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        Self.copyMissingFiles(
+            from: home.appendingPathComponent("Library/Application Support/Codex Helper", isDirectory: true),
+            to: home.appendingPathComponent("Library/Application Support/AI Subscription Bar", isDirectory: true)
+        )
+        Self.copyMissingFiles(
+            from: home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs/Codex Helper", isDirectory: true),
+            to: home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs/AI Subscription Bar", isDirectory: true)
+        )
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        migrateLegacyCodexHelperIfNeeded()
         NotificationCenter.default.addObserver(self, selector: #selector(debugLogFailed(_:)),
                                                name: ProxyDebugLog.failureNotification, object: nil)
         if let id = Bundle.main.bundleIdentifier,
@@ -2198,7 +2248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         let debug = NSMenuItem(title: "Debug Mode", action: #selector(toggleDebugMode), keyEquivalent: "")
         debug.target = self
         debug.attributedTitle = rightCheckTitle("Debug Mode", checked: ProxyDebugLog.enabled)
-        debug.toolTip = "仅本次运行有效；记录完整请求文本到 ~/Downloads/CodexHelper-Debug，可能包含私人内容"
+        debug.toolTip = "仅本次运行有效；记录完整请求文本到 ~/Downloads/AISubscriptionBar-Debug，可能包含私人内容"
         menu.addItem(debug)
         if ProxyDebugLog.enabled {
             let logs = NSMenuItem(title: "打开 Debug 日志目录", action: #selector(openDebugLogs), keyEquivalent: "")
@@ -2233,7 +2283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         if !ProxyDebugLog.enabled {
             let alert = NSAlert()
             alert.messageText = "开启 Debug Mode？"
-            alert.informativeText = "将完整请求文本、工具定义和错误写入 ~/Downloads/CodexHelper-Debug。可能包含私人对话和代码；鉴权头及二进制内容不记录，但文本中的敏感信息无法全部自动识别。关闭或重启应用后停止记录，已有文件需手动清理。"
+            alert.informativeText = "将完整请求文本、工具定义和错误写入 ~/Downloads/AISubscriptionBar-Debug。可能包含私人对话和代码；鉴权头及二进制内容不记录，但文本中的敏感信息无法全部自动识别。关闭或重启应用后停止记录，已有文件需手动清理。"
             alert.addButton(withTitle: "开启")
             alert.addButton(withTitle: "取消")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -2935,11 +2985,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
 }
 
 @main
-struct CodexHelperMain {
+struct AISubscriptionBarMain {
 static func main() throws {
 signal(SIGPIPE, SIG_IGN)
 if CommandLine.arguments.contains("--self-test") {
-    let featureSuite = "local.codex.helper.self-test.\(UUID().uuidString)"
+    let featureSuite = "local.aisubscriptionbar.self-test.\(UUID().uuidString)"
     let featureDefaults = UserDefaults(suiteName: featureSuite)!
     defer { featureDefaults.removePersistentDomain(forName: featureSuite) }
     let settingsDelegate = AppDelegate()

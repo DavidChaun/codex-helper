@@ -4,6 +4,7 @@ old_updates/
 .DS_Store
 .build/
 Codex Helper.app/
+AI Subscription Bar.app/
 main
 Vendor/Sparkle/bin/*
 !Vendor/Sparkle/bin/sign_update

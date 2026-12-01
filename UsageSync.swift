@@ -323,7 +323,7 @@ final class CodexUsageSync {
     // shortcut: 每设备每天一个文件，上限 64MB；单日超限时应升级为日期分片。
     private static let maxBatchBytes = 64 * 1024 * 1024
     static let cloudDirectory = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs/Codex Helper/Usage/v1", isDirectory: true)
+        .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs/AI Subscription Bar/Usage/v1", isDirectory: true)
     private struct Batch: Codable {
         let version: Int
         let deviceID: String
@@ -358,7 +358,7 @@ final class CodexUsageSync {
 
     init(cloud: URL = CodexUsageSync.cloudDirectory,
          cache: URL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Codex Helper/UsageCache/v1", isDirectory: true),
+            .appendingPathComponent("Library/Application Support/AI Subscription Bar/UsageCache/v1", isDirectory: true),
          deviceID: String? = nil, deviceName: String = Host.current().localizedName ?? "Mac",
          defaults: UserDefaults = .standard) {
         self.cloud = cloud

@@ -5,13 +5,13 @@ enum UsageDashboard {
     static let directory: URL = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("local.codex.quota-bar/dashboard", isDirectory: true)
+        return base.appendingPathComponent("local.aisubscriptionbar/dashboard", isDirectory: true)
     }()
 
     static var htmlURL: URL { directory.appendingPathComponent("index.html") }
     static var dataJSURL: URL { directory.appendingPathComponent("data.js") }
 
-    private static let writeQueue = DispatchQueue(label: "local.codex.helper.dashboard-writer", qos: .utility)
+    private static let writeQueue = DispatchQueue(label: "local.aisubscriptionbar.dashboard-writer", qos: .utility)
 
     static var isActive: Bool {
         FileManager.default.fileExists(atPath: dataJSURL.path)
