@@ -4,7 +4,6 @@ import Sparkle
 import UniformTypeIdentifiers
 
 let codexInstallCommand = "brew install --cask codex"
-let openCodexInstallCommand = "brew install node && npm install -g @bitkyc08/opencodex && ocx setup"
 let workBuddyInstallURL = "https://copilot.tencent.com/cli"
 
 struct Window: Decodable {
@@ -83,21 +82,6 @@ func codexExecutable() -> String? {
     return native.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) ?? executable(named: "codex")
 }
 
-func workBuddyOcxConfigurationCommands(firstConfiguration: Bool) -> [[String]] {
-    var commands = [
-        ["provider", "add", "workbuddy", "--adapter", "openai-chat",
-         "--base-url", "http://127.0.0.1:\(WorkBuddyProxy.port)\(workBuddyAPIPrefix)",
-         "--api-key", workBuddyAPIKey,
-         "--allow-private-network", "--force"],
-        ["restart"],
-        ["restore", "back"]
-    ]
-    if firstConfiguration {
-        commands += [["sync"], ["models", "provider", "workbuddy", "on"]]
-    }
-    commands.append(["sync", "--restart-codex"])
-    return commands
-}
 
 func importWorkBuddyClaudeDesktop(port: Int, library: URL = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Application Support/Claude-3p/configLibrary")) throws {
@@ -222,7 +206,7 @@ func installedPiBinary() -> String? {
 func ensurePiBinary() throws -> String {
     if let existing = installedPiBinary() { return existing }
     guard let npm = executable(named: "npm") else {
-        throw WorkBuddyError.message("未找到 npm，请先安装 Node.js：\(openCodexInstallCommand)")
+        throw WorkBuddyError.message("未找到 npm，请先安装 Node.js：brew install node")
     }
     let runtime = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".pi/workbuddy-runtime")
     try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: true)
@@ -1214,20 +1198,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     var workBuddyTimer: Timer?
     var settingsWindow: NSWindow?
     var intervalField: NSTextField?
+    var codexEnabledButton: NSButton?
+    var geminiEnabledButton: NSButton?
+    var antigravityEnabledButton: NSButton?
     var workBuddyEnabledButton: NSButton?
-    var openCodexEnabledButton: NSButton?
     var usageCloudEnabledButton: NSButton?
     var colabEnabledButton: NSButton?
     var chromeCookieEnabledButton: NSButton?
     var googleCookieField: NSTextField?
     var colabBaselineField: NSTextField?
     var settingsSaveButton: NSButton?
-    var ocxStatusText = "OpenCodex Checking…"
-    var ocxStatusItem: NSMenuItem?
-    var ocxActionItems: [NSMenuItem] = []
-    var ocxWorkBuddyConfigItem: NSMenuItem?
-    var ocxBusy = false
-    var ocxChecking = false
     var workBuddyState: WorkBuddyAccountState?
     var workBuddyUpdated: Date?
     var workBuddyModels: [WorkBuddyModel] = []
@@ -1241,23 +1221,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     private var allowLiveMenuUpdate = false
     var featureDefaults = UserDefaults.standard
     let importQueue = DispatchQueue(label: "local.aisubscriptionbar.t3-import")
-    var availableProviders: [QuotaProvider] {
-        var list: [QuotaProvider] = [.codex, .gemini, .antigravity]
-        if colabEnabled { list.append(.colab) }
-        if workBuddyEnabled { list.append(.workBuddy) }
-        return list
+    var codexEnabled: Bool {
+        (featureDefaults.object(forKey: "codexEnabled") as? Bool) ?? true
     }
-    var activeProvider: QuotaProvider {
-        get {
-            let saved = QuotaProvider(rawValue: featureDefaults.string(forKey: QuotaProvider.defaultsKey) ?? "") ?? .codex
-            if saved == .workBuddy, !workBuddyEnabled { return .codex }
-            if saved == .colab, !colabEnabled { return .codex }
-            return saved
-        }
-        set { featureDefaults.set(newValue.rawValue, forKey: QuotaProvider.defaultsKey) }
+    var geminiEnabled: Bool {
+        (featureDefaults.object(forKey: "geminiEnabled") as? Bool) ?? true
+    }
+    var antigravityEnabled: Bool {
+        (featureDefaults.object(forKey: "antigravityEnabled") as? Bool) ?? true
     }
     var colabEnabled: Bool {
         (featureDefaults.object(forKey: "colabEnabled") as? Bool) ?? true
+    }
+    var workBuddyEnabled: Bool {
+        featureDefaults.bool(forKey: "workBuddyEnabled")
+    }
+    var availableProviders: [QuotaProvider] {
+        var list: [QuotaProvider] = []
+        if codexEnabled { list.append(.codex) }
+        if geminiEnabled { list.append(.gemini) }
+        if antigravityEnabled { list.append(.antigravity) }
+        if colabEnabled { list.append(.colab) }
+        if workBuddyEnabled { list.append(.workBuddy) }
+        return list.isEmpty ? [.codex] : list
+    }
+    var activeProvider: QuotaProvider {
+        get {
+            let available = availableProviders
+            if let saved = QuotaProvider(rawValue: featureDefaults.string(forKey: QuotaProvider.defaultsKey) ?? ""),
+               available.contains(saved) {
+                return saved
+            }
+            return available.first ?? .codex
+        }
+        set { featureDefaults.set(newValue.rawValue, forKey: QuotaProvider.defaultsKey) }
     }
     var chromeCookieEnabled: Bool {
         (featureDefaults.object(forKey: "chromeCookieEnabled") as? Bool) ?? true
@@ -1268,12 +1265,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     var colabBaselineUnits: Double {
         let saved = featureDefaults.double(forKey: "colabBaselineUnits")
         return saved <= 0 ? ColabQuotaReader.defaultBaselineUnits : min(10000, max(10, saved))
-    }
-    var workBuddyEnabled: Bool {
-        featureDefaults.bool(forKey: "workBuddyEnabled")
-    }
-    var openCodexEnabled: Bool {
-        featureDefaults.bool(forKey: "openCodexEnabled")
     }
     var usageCloudEnabled: Bool { featureDefaults.bool(forKey: "usageCloudEnabled") }
     private var usageDevice: String? { featureDefaults.string(forKey: "usageDevice") }
@@ -1316,7 +1307,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         featureDefaults.set(true, forKey: flagKey)
         if let legacy = UserDefaults(suiteName: "local.codex.quota-bar") {
             let keys = [
-                "refreshInterval", "workBuddyEnabled", "openCodexEnabled", "usageCloudEnabled",
+                "refreshInterval", "codexEnabled", "geminiEnabled", "antigravityEnabled",
+                "workBuddyEnabled", "usageCloudEnabled",
                 "colabEnabled", "chromeCookieEnabled", "googleCookie", "colabBaselineUnits",
                 QuotaProvider.defaultsKey, AntigravityStatusBarGroup.defaultsKey,
                 "usageDevice", "antigravityUsageDevice", "usageDeviceID",
@@ -1354,7 +1346,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         status.button?.cell?.usesSingleLineMode = false
         applyProxyRouteState()
         refreshAll()
-        refreshOcxStatus()
         resetTimer()
         resetWorkBuddyTimer()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshAll), name: NSWorkspace.didWakeNotification, object: nil)
@@ -1398,9 +1389,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
 
     @objc func refreshAll() {
         switch activeProvider {
-        case .codex: refresh()
-        case .gemini: refreshGemini()
-        case .antigravity: refreshAntigravity()
+        case .codex: if codexEnabled { refresh() }
+        case .gemini: if geminiEnabled { refreshGemini() }
+        case .antigravity: if antigravityEnabled { refreshAntigravity() }
         case .colab: if colabEnabled { refreshColab() }
         case .workBuddy: if workBuddyEnabled { refreshWorkBuddy(autoClaim: true) }
         }
@@ -1415,12 +1406,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     @objc func refreshCurrentProviderNow() {
         switch activeProvider {
         case .codex:
-            refresh()
-            if openCodexEnabled, !ocxBusy { refreshOcxStatus() }
+            if codexEnabled { refresh() }
         case .gemini:
-            refreshGemini()
+            if geminiEnabled { refreshGemini() }
         case .antigravity:
-            refreshAntigravity()
+            if antigravityEnabled { refreshAntigravity() }
         case .colab:
             if colabEnabled { refreshColab() }
         case .workBuddy:
@@ -1439,23 +1429,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     }
 
     func selectProvider(_ provider: QuotaProvider) {
-        var target = provider
-        if target == .workBuddy, !workBuddyEnabled { target = .codex }
-        if target == .colab, !colabEnabled { target = .codex }
+        let available = availableProviders
+        let target = available.contains(provider) ? provider : (available.first ?? .codex)
         guard activeProvider != target else { return }
         activeProvider = target
         updateStatusBar()
         switch target {
         case .codex:
-            if quota == nil || error != nil { refresh() }
-            else if tokenUsage == nil || tokenUsageError != nil { refreshTokenUsage() }
+            if codexEnabled {
+                if quota == nil || error != nil { refresh() }
+                else if tokenUsage == nil || tokenUsageError != nil { refreshTokenUsage() }
+            }
         case .gemini:
-            if geminiQuota == nil || geminiError != nil { refreshGemini() }
+            if geminiEnabled, geminiQuota == nil || geminiError != nil { refreshGemini() }
         case .antigravity:
-            if antigravityQuota == nil || antigravityError != nil {
-                refreshAntigravity()
-            } else if antigravityTokenUsage == nil || antigravityTokenUsageError != nil || isQuotaStale(antigravityUpdated) {
-                refreshAntigravityTokenUsage()
+            if antigravityEnabled {
+                if antigravityQuota == nil || antigravityError != nil {
+                    refreshAntigravity()
+                } else if antigravityTokenUsage == nil || antigravityTokenUsageError != nil || isQuotaStale(antigravityUpdated) {
+                    refreshAntigravityTokenUsage()
+                }
             }
         case .colab:
             if colabEnabled, colabQuota == nil || colabError != nil { refreshColab() }
@@ -1531,8 +1524,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         let activeID = activeProvider == .antigravity ? "antigravity" : "codex"
         let inputs = dashboardInputs()
         UsageDashboard.open(activeProviderID: activeID, codex: inputs.codex, antigravity: inputs.antigravity)
-        if quota == nil { refresh() } else if tokenUsage == nil { refreshTokenUsage() }
-        if antigravityQuota == nil { refreshAntigravity() } else if antigravityTokenUsage == nil { refreshAntigravityTokenUsage() }
+        if codexEnabled {
+            if quota == nil { refresh() } else if tokenUsage == nil { refreshTokenUsage() }
+        }
+        if antigravityEnabled {
+            if antigravityQuota == nil { refreshAntigravity() } else if antigravityTokenUsage == nil { refreshAntigravityTokenUsage() }
+        }
     }
 
     private func syncUsageDashboardIfActive() {
@@ -1929,12 +1926,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         }
 
         let codexInstalled = codexExecutable() != nil
-        let ocxInstalled = openCodexEnabled && executable(named: "ocx") != nil
         let workBuddyInstalled = workBuddyEnabled && workBuddyCLIInstalled
         if activeProvider == .codex {
-            if !codexInstalled { installPrompt("⚠ 未检测到 Codex CLI，点击复制安装命令", copyText: codexInstallCommand) }
-            if openCodexEnabled, !ocxInstalled { installPrompt("⚠ 未检测到 OpenCodex，点击复制安装命令", copyText: openCodexInstallCommand) }
-            if !codexInstalled || (openCodexEnabled && !ocxInstalled) { menu.addItem(.separator()) }
+            if !codexInstalled {
+                installPrompt("⚠ 未检测到 Codex CLI，点击复制安装命令", copyText: codexInstallCommand)
+                menu.addItem(.separator())
+            }
         } else if activeProvider == .antigravity, AntigravityQuotaReader.agyExecutable() == nil, antigravityQuota == nil {
             installPrompt("⚠ 未检测到 agy CLI，点击复制安装命令", copyText: AntigravityQuotaReader.installCommand)
             menu.addItem(.separator())
@@ -2178,46 +2175,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             menu.addItem(clearQuery)
         }
         menu.addItem(.separator())
-    ocxStatusItem = nil
-    ocxActionItems = []
-    ocxWorkBuddyConfigItem = nil
-    if openCodexEnabled {
-        ocxStatusItem = section(ocxStatusText)
-        ocxActionItems = [
-            ("开启代理", #selector(enableOcx)),
-            ("关闭代理", #selector(disableOcx)),
-            ("控制台", #selector(openDashboard))
-        ].map { title, action in
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            item.target = self
-            item.isEnabled = !ocxBusy && ocxInstalled
-            menu.addItem(item)
-            return item
-        }
-        let ocxMoreItem = NSMenuItem(title: "更多…", action: nil, keyEquivalent: "")
-        let ocxMoreMenu = NSMenu()
-        if workBuddyEnabled {
-            let configureItem = NSMenuItem(title: "配置 / 刷新 WorkBuddy 代理", action: #selector(configureOcxWorkBuddy), keyEquivalent: "")
-            configureItem.target = self
-            configureItem.toolTip = "写入 WorkBuddy provider 并同步模型；重复点击可刷新配置"
-            configureItem.isEnabled = !ocxBusy && ocxInstalled && workBuddyInstalled
-            ocxMoreMenu.addItem(configureItem)
-            ocxWorkBuddyConfigItem = configureItem
-        } else {
-            ocxWorkBuddyConfigItem = nil
-        }
-        ocxMoreMenu.addItem(.separator())
-        let exportItem = NSMenuItem(title: "导出配置到下载目录", action: #selector(exportOcxConfig), keyEquivalent: "")
-        exportItem.target = self
-        let importItem = NSMenuItem(title: "选择配置并导入…", action: #selector(importOcxConfig), keyEquivalent: "")
-        importItem.target = self
-        ocxMoreMenu.addItem(exportItem)
-        ocxMoreMenu.addItem(importItem)
-        ocxMoreItem.submenu = ocxMoreMenu
-        menu.addItem(ocxMoreItem)
-        ocxActionItems += [exportItem, importItem]
-        menu.addItem(.separator())
-    }
     }
     if activeProvider == .workBuddy, workBuddyEnabled {
         let wbHeading = NSMenuItem()
@@ -2325,15 +2282,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         let settings = NSMenuItem(title: "设置…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
-        let debug = NSMenuItem(title: "Debug Mode", action: #selector(toggleDebugMode), keyEquivalent: "")
-        debug.target = self
-        debug.attributedTitle = rightCheckTitle("Debug Mode", checked: ProxyDebugLog.enabled)
-        debug.toolTip = "仅本次运行有效；记录完整请求文本到 ~/Downloads/AISubscriptionBar-Debug，可能包含私人内容"
-        menu.addItem(debug)
-        if ProxyDebugLog.enabled {
-            let logs = NSMenuItem(title: "打开 Debug 日志目录", action: #selector(openDebugLogs), keyEquivalent: "")
-            logs.target = self
-            menu.addItem(logs)
+        if activeProvider == .workBuddy, workBuddyEnabled {
+            let debug = NSMenuItem(title: "Debug Mode", action: #selector(toggleDebugMode), keyEquivalent: "")
+            debug.target = self
+            debug.attributedTitle = rightCheckTitle("Debug Mode", checked: ProxyDebugLog.enabled)
+            debug.toolTip = "仅本次运行有效；记录完整请求文本到 ~/Downloads/AISubscriptionBar-Debug，可能包含私人内容"
+            menu.addItem(debug)
+            if ProxyDebugLog.enabled {
+                let logs = NSMenuItem(title: "打开 Debug 日志目录", action: #selector(openDebugLogs), keyEquivalent: "")
+                logs.target = self
+                menu.addItem(logs)
+            }
         }
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "退出 AI Subscription Bar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -2346,20 +2305,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         allowLiveMenuUpdate = activeProviderHasEmptyData()
         switch activeProvider {
         case .codex:
-            if quota == nil || error != nil || isQuotaStale(updated) {
-                refresh()
-            } else if tokenUsage == nil || tokenUsageError != nil {
-                refreshTokenUsage()
+            if codexEnabled {
+                if quota == nil || error != nil || isQuotaStale(updated) {
+                    refresh()
+                } else if tokenUsage == nil || tokenUsageError != nil {
+                    refreshTokenUsage()
+                }
             }
         case .gemini:
-            if !geminiRefreshing, (geminiQuota == nil || geminiError != nil || isQuotaStale(geminiUpdated)) {
+            if geminiEnabled, !geminiRefreshing, (geminiQuota == nil || geminiError != nil || isQuotaStale(geminiUpdated)) {
                 refreshGemini()
             }
         case .antigravity:
-            if !antigravityRefreshing, (antigravityQuota == nil || antigravityError != nil || isQuotaStale(antigravityUpdated)) {
-                refreshAntigravity()
-            } else if antigravityTokenUsage == nil || antigravityTokenUsageError != nil {
-                refreshAntigravityTokenUsage()
+            if antigravityEnabled {
+                if !antigravityRefreshing, (antigravityQuota == nil || antigravityError != nil || isQuotaStale(antigravityUpdated)) {
+                    refreshAntigravity()
+                } else if antigravityTokenUsage == nil || antigravityTokenUsageError != nil {
+                    refreshAntigravityTokenUsage()
+                }
             }
         case .colab:
             if colabEnabled, !colabRefreshing, (colabQuota == nil || colabError != nil || isExtendedQuotaStale(colabUpdated)) {
@@ -2369,9 +2332,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             if workBuddyEnabled, !workBuddyBusy, (workBuddyState == nil || workBuddyError != nil || isExtendedQuotaStale(workBuddyUpdated)) {
                 refreshWorkBuddy(autoClaim: true)
             }
-        }
-        if activeProvider == .codex, openCodexEnabled, !ocxBusy, ocxStatusText == "OpenCodex Checking…" {
-            refreshOcxStatus()
         }
     }
 
@@ -2776,65 +2736,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
 
     @objc func showSettings() {
         if let window = settingsWindow {
+            codexEnabledButton?.state = codexEnabled ? .on : .off
+            geminiEnabledButton?.state = geminiEnabled ? .on : .off
+            antigravityEnabledButton?.state = antigravityEnabled ? .on : .off
             colabEnabledButton?.state = colabEnabled ? .on : .off
+            workBuddyEnabledButton?.state = workBuddyEnabled ? .on : .off
+            usageCloudEnabledButton?.state = usageCloudEnabled ? .on : .off
             chromeCookieEnabledButton?.state = chromeCookieEnabled ? .on : .off
             googleCookieField?.stringValue = googleCookie
             colabBaselineField?.stringValue = String(Int(colabBaselineUnits))
+            intervalField?.stringValue = String(Int(refreshInterval))
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 696),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 724),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "AI Subscription Bar 设置"
         window.isReleasedWhenClosed = false
         window.center()
         applyGlassBackdrop(to: window)
         guard let content = window.contentView else { return }
-        content.addSubview(glassIconBadge("slider.horizontal.3", frame: NSRect(x: 24, y: 627, width: 38, height: 38)))
-        content.addSubview(label("偏好设置", frame: NSRect(x: 76, y: 644, width: 360, height: 29), size: 23, weight: .semibold))
-        content.addSubview(label("按你的工作方式，配置 AI Subscription Bar。", frame: NSRect(x: 76, y: 622, width: 360, height: 18), size: 12, color: .secondaryLabelColor))
-        content.addSubview(label("集成服务", frame: NSRect(x: 26, y: 582, width: 410, height: 20), size: 12, weight: .semibold, color: .secondaryLabelColor))
-        content.addSubview(CardSurface(frame: NSRect(x: 24, y: 386, width: 412, height: 186)))
+        content.addSubview(glassIconBadge("slider.horizontal.3", frame: NSRect(x: 24, y: 655, width: 38, height: 38)))
+        content.addSubview(label("偏好设置", frame: NSRect(x: 76, y: 672, width: 360, height: 29), size: 23, weight: .semibold))
+        content.addSubview(label("按你的工作方式，配置 AI Subscription Bar。", frame: NSRect(x: 76, y: 650, width: 360, height: 18), size: 12, color: .secondaryLabelColor))
+        content.addSubview(label("服务与同步", frame: NSRect(x: 26, y: 608, width: 410, height: 20), size: 12, weight: .semibold, color: .secondaryLabelColor))
+        content.addSubview(CardSurface(frame: NSRect(x: 24, y: 386, width: 412, height: 214)))
 
-        let workBuddy = NSButton(checkboxWithTitle: "启用 WorkBuddy 功能", target: self, action: #selector(settingsChanged))
-        workBuddy.state = workBuddyEnabled ? .on : .off
-        workBuddyEnabledButton = workBuddy
-        let openCodex = NSButton(checkboxWithTitle: "启用 OpenCodex 功能", target: self, action: #selector(settingsChanged))
-        openCodex.state = openCodexEnabled ? .on : .off
-        openCodex.toolTip = "检测 OpenCodex 安装、运行状态并显示相关操作"
-        openCodexEnabledButton = openCodex
-        let cloud = NSButton(checkboxWithTitle: "通过 iCloud 同步用量", target: self, action: #selector(settingsChanged))
-        cloud.state = usageCloudEnabled ? .on : .off
-        cloud.toolTip = "跨设备同步用量统计，不同步对话内容或账号凭据"
-        usageCloudEnabledButton = cloud
-        let integrations: [(NSButton, String)] = [
-            (workBuddy, "管理账号、积分与本地模型代理"),
-            (openCodex, "查看运行状态、配置与控制代理"),
-            (cloud, "跨设备汇总统计，不同步对话内容")
-        ]
-        for (index, entry) in integrations.enumerated() {
-            let y = CGFloat(538 - index * 62)
-            entry.0.frame = NSRect(x: 40, y: y, width: 376, height: 22)
-            entry.0.font = .systemFont(ofSize: 13, weight: .medium)
-            content.addSubview(entry.0)
-            content.addSubview(label(entry.1, frame: NSRect(x: 60, y: y - 21, width: 354, height: 17), size: 11, color: .secondaryLabelColor))
-            if index < integrations.count - 1 {
-                let line = NSBox(frame: NSRect(x: 40, y: y - 32, width: 376, height: 1))
-                line.boxType = .separator
-                content.addSubview(line)
-            }
-        }
+        let codexToggle = NSButton(checkboxWithTitle: "启用 Codex", target: self, action: #selector(settingsChanged))
+        codexToggle.state = codexEnabled ? .on : .off
+        codexToggle.frame = NSRect(x: 40, y: 564, width: 180, height: 22)
+        codexToggle.font = .systemFont(ofSize: 13, weight: .medium)
+        codexEnabledButton = codexToggle
+        content.addSubview(codexToggle)
 
-        content.addSubview(label("Google AI Pro 与 Colab", frame: NSRect(x: 26, y: 356, width: 410, height: 20), size: 12, weight: .semibold, color: .secondaryLabelColor))
-        content.addSubview(CardSurface(frame: NSRect(x: 24, y: 154, width: 412, height: 194)))
-        let colabToggle = NSButton(checkboxWithTitle: "显示 Google Colab 算力额度", target: self, action: #selector(settingsChanged))
+        let geminiToggle = NSButton(checkboxWithTitle: "启用 Gemini", target: self, action: #selector(settingsChanged))
+        geminiToggle.state = geminiEnabled ? .on : .off
+        geminiToggle.frame = NSRect(x: 230, y: 564, width: 186, height: 22)
+        geminiToggle.font = .systemFont(ofSize: 13, weight: .medium)
+        geminiEnabledButton = geminiToggle
+        content.addSubview(geminiToggle)
+
+        let antigravityToggle = NSButton(checkboxWithTitle: "启用 Antigravity", target: self, action: #selector(settingsChanged))
+        antigravityToggle.state = antigravityEnabled ? .on : .off
+        antigravityToggle.frame = NSRect(x: 40, y: 534, width: 180, height: 22)
+        antigravityToggle.font = .systemFont(ofSize: 13, weight: .medium)
+        antigravityEnabledButton = antigravityToggle
+        content.addSubview(antigravityToggle)
+
+        let colabToggle = NSButton(checkboxWithTitle: "启用 Colab", target: self, action: #selector(settingsChanged))
         colabToggle.state = colabEnabled ? .on : .off
-        colabToggle.frame = NSRect(x: 40, y: 316, width: 220, height: 22)
+        colabToggle.frame = NSRect(x: 230, y: 534, width: 186, height: 22)
         colabToggle.font = .systemFont(ofSize: 13, weight: .medium)
         colabEnabledButton = colabToggle
         content.addSubview(colabToggle)
-        content.addSubview(label("月度基准", frame: NSRect(x: 266, y: 318, width: 64, height: 18), size: 11, color: .secondaryLabelColor))
+
+        let providerLine = NSBox(frame: NSRect(x: 40, y: 520, width: 376, height: 1))
+        providerLine.boxType = .separator
+        content.addSubview(providerLine)
+
+        let workBuddy = NSButton(checkboxWithTitle: "启用 WorkBuddy 功能", target: self, action: #selector(settingsChanged))
+        workBuddy.state = workBuddyEnabled ? .on : .off
+        workBuddy.frame = NSRect(x: 40, y: 486, width: 376, height: 22)
+        workBuddy.font = .systemFont(ofSize: 13, weight: .medium)
+        workBuddyEnabledButton = workBuddy
+        content.addSubview(workBuddy)
+        content.addSubview(label("管理账号、积分与本地模型代理", frame: NSRect(x: 60, y: 465, width: 354, height: 17), size: 11, color: .secondaryLabelColor))
+
+        let wbLine = NSBox(frame: NSRect(x: 40, y: 454, width: 376, height: 1))
+        wbLine.boxType = .separator
+        content.addSubview(wbLine)
+
+        let cloud = NSButton(checkboxWithTitle: "通过 iCloud 同步用量", target: self, action: #selector(settingsChanged))
+        cloud.state = usageCloudEnabled ? .on : .off
+        cloud.frame = NSRect(x: 40, y: 420, width: 376, height: 22)
+        cloud.font = .systemFont(ofSize: 13, weight: .medium)
+        cloud.toolTip = "跨设备同步用量统计，不同步对话内容或账号凭据"
+        usageCloudEnabledButton = cloud
+        content.addSubview(cloud)
+        content.addSubview(label("跨设备汇总统计，不同步对话内容", frame: NSRect(x: 60, y: 399, width: 354, height: 17), size: 11, color: .secondaryLabelColor))
+
+        content.addSubview(label("Google AI Pro 与 Colab", frame: NSRect(x: 26, y: 356, width: 410, height: 20), size: 12, weight: .semibold, color: .secondaryLabelColor))
+        content.addSubview(CardSurface(frame: NSRect(x: 24, y: 154, width: 412, height: 194)))
+        content.addSubview(label("Colab 月度基准算力", frame: NSRect(x: 40, y: 318, width: 220, height: 18), size: 13, weight: .medium))
         let baselineField = NSTextField(string: String(Int(colabBaselineUnits)))
         baselineField.frame = NSRect(x: 332, y: 314, width: 56, height: 24)
         baselineField.alignment = .right
@@ -2897,7 +2881,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         settingsWindow = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        refreshOcxStatus()
     }
 
     @objc func settingsChanged() {
@@ -2910,14 +2893,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
 
     @objc func saveSettings() {
         guard let field = intervalField else { return }
+        let enableCodex = codexEnabledButton?.state == .on
+        let enableGemini = geminiEnabledButton?.state == .on
+        let enableAntigravity = antigravityEnabledButton?.state == .on
+        let showColab = colabEnabledButton?.state == .on
+        let enableWorkBuddy = workBuddyEnabledButton?.state == .on
+        if !enableCodex && !enableGemini && !enableAntigravity && !showColab && !enableWorkBuddy {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "请至少启用一个服务"
+            alert.informativeText = "请在 Codex、Gemini、Antigravity、Colab 或 WorkBuddy 中至少保留一个勾选项。"
+            alert.runModal()
+            return
+        }
         let value = min(3600, max(5, field.doubleValue))
         UserDefaults.standard.set(value, forKey: "refreshInterval")
-        let enabled = workBuddyEnabledButton?.state == .on
-        featureDefaults.set(enabled, forKey: "workBuddyEnabled")
-        featureDefaults.set(openCodexEnabledButton?.state == .on, forKey: "openCodexEnabled")
-        featureDefaults.set(usageCloudEnabledButton?.state == .on, forKey: "usageCloudEnabled")
-        let showColab = colabEnabledButton?.state == .on
+        featureDefaults.set(enableCodex, forKey: "codexEnabled")
+        featureDefaults.set(enableGemini, forKey: "geminiEnabled")
+        featureDefaults.set(enableAntigravity, forKey: "antigravityEnabled")
         featureDefaults.set(showColab, forKey: "colabEnabled")
+        featureDefaults.set(enableWorkBuddy, forKey: "workBuddyEnabled")
+        featureDefaults.set(usageCloudEnabledButton?.state == .on, forKey: "usageCloudEnabled")
         featureDefaults.set(chromeCookieEnabledButton?.state == .on, forKey: "chromeCookieEnabled")
         let cookieValue = googleCookieField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         featureDefaults.set(cookieValue, forKey: "googleCookie")
@@ -2926,163 +2922,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             featureDefaults.set(clamped, forKey: "colabBaselineUnits")
             colabBaselineField?.stringValue = String(Int(clamped))
         }
-        tokenUsage = nil
-        refreshTokenUsage()
-        antigravityTokenUsage = nil
-        refreshAntigravityTokenUsage()
+        let current = activeProvider
+        activeProvider = current
         field.stringValue = String(Int(value))
         resetTimer()
-        if enabled, workBuddyCLIInstalled {
+        if enableCodex {
+            tokenUsage = nil
+            refreshTokenUsage()
+            if current == .codex { refresh() }
+        } else {
+            quota = nil
+            updated = nil
+            error = nil
+            tokenUsage = nil
+            tokenUsageError = nil
+        }
+        if enableGemini {
+            if current == .gemini { refreshGemini() }
+        } else {
+            geminiQuota = nil
+            geminiUpdated = nil
+            geminiError = nil
+        }
+        if enableAntigravity {
+            antigravityTokenUsage = nil
+            refreshAntigravityTokenUsage()
+            if current == .antigravity { refreshAntigravity() }
+        } else {
+            antigravityQuota = nil
+            antigravityUpdated = nil
+            antigravityError = nil
+            antigravityTokenUsage = nil
+            antigravityTokenUsageError = nil
+        }
+        if showColab {
+            if current == .colab { refreshColab() }
+        } else {
+            colabQuota = nil
+            colabUpdated = nil
+            colabError = nil
+        }
+        if enableWorkBuddy, workBuddyCLIInstalled {
             refreshWorkBuddy()
             resetWorkBuddyTimer()
         } else {
             workBuddyTimer?.invalidate()
             workBuddyTimer = nil
             workBuddyState = nil
+            workBuddyUpdated = nil
             workBuddyModels = []
             workBuddyError = nil
         }
-        if activeProvider == .gemini { refreshGemini() }
-        else if activeProvider == .antigravity { refreshAntigravity() }
-        if showColab { refreshColab() } else { colabQuota = nil; colabError = nil }
         applyProxyRouteState()
-        refreshOcxStatus()
         render()
         settingsSaveButton?.isEnabled = false
         let alert = NSAlert()
         alert.messageText = "设置已保存"
         alert.runModal()
-    }
-
-    func setOcxBusy(_ busy: Bool, message: String? = nil) {
-        ocxBusy = busy
-        let ocxInstalled = openCodexEnabled && executable(named: "ocx") != nil
-    ocxActionItems.forEach { $0.isEnabled = !busy && ocxInstalled }
-    ocxWorkBuddyConfigItem?.isEnabled = !busy && ocxInstalled && workBuddyCLIInstalled
-        if let message {
-            ocxStatusText = message
-            ocxStatusItem?.title = message
-        }
-    }
-
-    @objc func refreshOcxStatus() {
-        guard openCodexEnabled, !ocxBusy, !ocxChecking else { return }
-        guard executable(named: "ocx") != nil else {
-            ocxStatusText = "未检测到 OpenCodex"
-            ocxStatusItem?.title = ocxStatusText
-            return
-        }
-        ocxChecking = true
-        DispatchQueue.global(qos: .utility).async {
-            let result = Result { try runCommand("ocx", ["health", "--json"], timeout: 5, includeStandardError: false) }
-            DispatchQueue.main.async {
-                self.ocxChecking = false
-                guard self.openCodexEnabled else { return }
-                switch result {
-                case .success(let health):
-                    let running = health.data(using: .utf8)
-                        .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["ok"] as? Bool
-                    self.ocxStatusText = running.map { $0 ? "OpenCodex Running" : "OpenCodex Stop" } ?? "OpenCodex 状态不可用"
-                case .failure:
-                    self.ocxStatusText = "OpenCodex 状态不可用"
-                }
-                self.ocxStatusItem?.title = self.ocxStatusText
-            }
-        }
-    }
-
-    func runOcx(_ commands: [[String]], progress: String, success: String,
-                completion: ((Result<Void, Error>) -> Void)? = nil) {
-        guard openCodexEnabled else { return }
-        setOcxBusy(true, message: progress)
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                for command in commands { _ = try runCommand("ocx", command) }
-                DispatchQueue.main.async {
-                    self.setOcxBusy(false, message: success)
-                    self.refreshOcxStatus()
-                    completion?(.success(()))
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    self.setOcxBusy(false, message: "操作失败，请运行 ocx status 检查")
-                    completion?(.failure(error))
-                }
-            }
-        }
-    }
-
-    @objc func enableOcx() {
-        runOcx([["restart"], ["restore", "back"], ["sync", "--restart-codex"]],
-               progress: "OpenCodex Starting…", success: "OpenCodex Running")
-    }
-
-    @objc func disableOcx() {
-        runOcx([["restore"], ["system", "codex-restart", "--yes"], ["stop"], ["restore"]],
-               progress: "OpenCodex Stopping…", success: "OpenCodex Stop")
-    }
-
-    @objc func openDashboard() {
-        runOcx([["gui"]], progress: "Opening Console…", success: "OpenCodex Running")
-    }
-
-    @objc func configureOcxWorkBuddy() {
-        guard openCodexEnabled, workBuddyRouteAvailable, executable(named: "ocx") != nil else {
-            render()
-            return
-        }
-        do { try workBuddyProxy.setWorkBuddyRunning(true) }
-        catch {
-            showOcxTransferResult(.failure(error), success: "", detail: "")
-            return
-        }
-        let firstConfiguration = (try? runCommand("ocx", ["provider", "show", "workbuddy", "--json"])) == nil
-        runOcx(workBuddyOcxConfigurationCommands(firstConfiguration: firstConfiguration),
-               progress: "正在配置 WorkBuddy…", success: "WorkBuddy 已配置") { result in
-            self.showOcxTransferResult(result, success: "WorkBuddy 代理已配置",
-                                       detail: "模型已经同步到 Codex；再次点击可刷新配置。")
-        }
-    }
-
-    func showOcxTransferResult(_ result: Result<Void, Error>, success: String, detail: String) {
-        let alert = NSAlert()
-        switch result {
-        case .success:
-            alert.messageText = success
-            alert.informativeText = detail
-        case .failure(let error):
-            alert.alertStyle = .warning
-            alert.messageText = "操作失败"
-            alert.informativeText = error.localizedDescription
-        }
-        alert.runModal()
-    }
-
-    @objc func exportOcxConfig() {
-        let path = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Downloads/OCX_CONF.json").path
-        runOcx([["config", "export", path]], progress: "正在导出配置…", success: "配置已导出") { result in
-            self.showOcxTransferResult(result, success: "OpenCodex 配置已导出", detail: path)
-        }
-    }
-
-    @objc func importOcxConfig() {
-        guard openCodexEnabled else { return }
-        let panel = NSOpenPanel()
-        panel.title = "选择 OpenCodex 配置"
-        panel.allowedContentTypes = [.json]
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "导入并覆盖当前 OpenCodex 配置？"
-        alert.informativeText = url.path
-        alert.addButton(withTitle: "导入")
-        alert.addButton(withTitle: "取消")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        runOcx([["config", "import", url.path, "--yes"]], progress: "正在导入配置…", success: "配置已导入") { result in
-            self.showOcxTransferResult(result, success: "OpenCodex 配置已导入", detail: "新配置将在下次启动或同步后生效。")
-        }
     }
 }
 
@@ -3096,15 +2992,15 @@ if CommandLine.arguments.contains("--self-test") {
     defer { featureDefaults.removePersistentDomain(forName: featureSuite) }
     let settingsDelegate = AppDelegate()
     settingsDelegate.featureDefaults = featureDefaults
-    precondition(!settingsDelegate.workBuddyEnabled && !settingsDelegate.openCodexEnabled && !settingsDelegate.usageCloudEnabled)
+    precondition(settingsDelegate.codexEnabled && settingsDelegate.geminiEnabled && settingsDelegate.antigravityEnabled && settingsDelegate.colabEnabled)
+    precondition(!settingsDelegate.workBuddyEnabled && !settingsDelegate.usageCloudEnabled)
+    precondition(settingsDelegate.availableProviders == [.codex, .gemini, .antigravity, .colab])
     precondition(!settingsDelegate.workBuddyRouteAvailable)
-    settingsDelegate.ocxStatusText = "unchecked"
-    settingsDelegate.refreshOcxStatus()
-    settingsDelegate.runOcx([["--version"]], progress: "unexpected", success: "unexpected")
-    precondition(!settingsDelegate.ocxChecking && !settingsDelegate.ocxBusy && settingsDelegate.ocxStatusText == "unchecked")
-    featureDefaults.setVolatileDomain(["workBuddyEnabled": true, "openCodexEnabled": true],
+    featureDefaults.setVolatileDomain(["codexEnabled": false, "workBuddyEnabled": true],
                                      forName: UserDefaults.argumentDomain)
-    precondition(settingsDelegate.workBuddyEnabled && settingsDelegate.openCodexEnabled)
+    precondition(!settingsDelegate.codexEnabled && settingsDelegate.workBuddyEnabled)
+    precondition(settingsDelegate.availableProviders == [.gemini, .antigravity, .colab, .workBuddy])
+    precondition(settingsDelegate.activeProvider == .gemini)
     try CodexTokenUsageReader.selfTest()
     try CodexQuotaHistory.selfTest()
     try CodexResponseTimingReader.selfTest()
@@ -3141,10 +3037,6 @@ if CommandLine.arguments.contains("--self-test") {
     let empty = try JSONDecoder().decode(Quota.self, from: Data(#"{"rateLimits":null,"rateLimitsByLimitId":{}}"#.utf8))
     precondition(empty.title == "额度暂无")
     precondition(empty.statusBarTitle == "额度暂无")
-    let setup = workBuddyOcxConfigurationCommands(firstConfiguration: true)
-    precondition(setup.first?.contains("--force") == true)
-    precondition(setup.contains(["models", "provider", "workbuddy", "on"]))
-    precondition(workBuddyOcxConfigurationCommands(firstConfiguration: false).count == 4)
     let pendingCheckin = WorkBuddyAccountState(remaining: 1, unit: "积分", checkedIn: false,
                                                 checkinActive: true, todayCredit: 1, streakDays: 0)
     precondition(shouldAutoCheckinWorkBuddy(pendingCheckin, lastAttempt: nil))
@@ -3154,10 +3046,7 @@ if CommandLine.arguments.contains("--self-test") {
     let cleanHealth = try runCommand("sh", ["-c", "printf '%s' '{\"ok\":true}'; printf '%s' warning >&2"],
                                      timeout: 5, includeStandardError: false)
     precondition(cleanHealth == "{\"ok\":true}")
-    precondition(openCodexInstallCommand.contains("npm install -g @bitkyc08/opencodex"))
     precondition(workBuddyInstallURL.hasPrefix("https://"))
-    precondition(setup.first?.joined(separator: " ").contains("http://127.0.0.1:58100/workbuddy/v1") == true)
-    precondition(!setup.first!.joined(separator: " ").contains(":58100/v1 "))
     precondition(workBuddyCurlExample(model: "test-model").contains("/workbuddy/v1/chat/completions"))
     precondition(workBuddyCurlExample(model: "test-model").contains("Bearer workbuddy-local"))
     precondition(workBuddyRotationCredits(previousBalance: nil, currentBalance: 2500, accumulated: 0) == 0)
