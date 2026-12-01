@@ -31,7 +31,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>SUFeedURL</key><string>https://davidchaun.github.io/codex-helper/appcast.xml</string>
+<key>SUFeedURL</key><string>https://davidchaun.github.io/ai-subscription-bar/appcast.xml</string>
 <key>SUPublicEDKey</key><string>VGhhhfps2/a+eShyKEm80nLUdwdANy9eYTVSaiYytoM=</string>
 <key>SUEnableAutomaticChecks</key><true/>
 <key>SUAutomaticallyUpdate</key><true/>

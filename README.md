@@ -1,10 +1,10 @@
-# Codex Helper
+# AI Subscription Bar
 
-从 [GitHub Releases](https://github.com/DavidChaun/codex-helper/releases/latest) 下载已构建的应用；此仓库同时包含 macOS 源码、图标和构建所需的 Sparkle 依赖。
+从 [GitHub Releases](https://github.com/DavidChaun/ai-subscription-bar/releases/latest) 下载已构建的应用；此仓库同时包含 macOS 源码、图标和构建所需的 Sparkle 依赖。
 
-双击 **Codex Helper.app** 即可运行。应用仅出现在 Mac 顶部菜单栏，不占用 Dock。
+双击 **AI Subscription Bar.app** 即可运行。应用仅出现在 Mac 顶部菜单栏，不占用 Dock。
 
-应用包含独立的 Codex Helper 图标，便于在 Finder、应用程序目录和系统设置中识别。
+应用包含独立的 AI Subscription Bar 图标，便于在 Finder、应用程序目录和系统设置中识别。
 
 本次提供的应用支持 **Apple Silicon（M 系列）Mac，macOS 15 或以上**。接收者需要自行安装 Codex CLI，并用自己的 ChatGPT 账户登录；压缩包不包含发送者的账户凭据。建议先把应用拖入「应用程序」，再双击启动。
 
@@ -23,12 +23,12 @@
 - 默认每 10 秒刷新 Codex 额度，WorkBuddy 仅在启用后刷新。菜单中的「设置…」可填写 5–3600 秒，并提供「启用 WorkBuddy 功能」「启用 OpenCodex 功能」两个开关，未保存过设置时默认均不勾选，已有明确保存的选择继续保留。OpenCodex 不勾选时不检测安装或运行状态，隐藏其安装提示和相关菜单；保存后会提示成功并将按钮置灰，修改设置后按钮重新启用。唤醒 Mac 后自动刷新；上次请求尚未结束时不会重复发起。
 - 读取失败时显示 ⚠，保留并明确标记上次结果，不会将未知额度显示为 0%。
 - 当前菜单栏优先显示 `codex` 额度；接口返回多个额度组时，全部列在菜单中。
-- 点击「退出 Codex Helper」关闭。
+- 点击「退出 AI Subscription Bar」关闭。
 - 设置中启用 OpenCodex 功能后，状态以单行 `OpenCodex Running` 或 `OpenCodex Stop` 显示。一级操作保留「开启代理」「关闭代理」「控制台」；「更多…」提供「配置 / 刷新 WorkBuddy 代理」（启用 WorkBuddy 功能时），会开启 WorkBuddy 路由、写入 `openai-chat` provider、同步模型（provider 自动发现模型），重复点击只刷新配置并保留既有模型选择，首次配置才启用该家的模型。将配置导出到 `~/Downloads/OCX_CONF.json`，或选择 JSON 文件确认后导入。
 - 启用 WorkBuddy 功能后，可在菜单中启动 `127.0.0.1:58100` 的 Swift Chat Completions 代理。WorkBuddy 图形界面无需运行，但 `/Applications/WorkBuddy.app` 必须已安装且当前账户已登录。
 - 代理提供 `/health`、`/workbuddy/v1/models`、`/workbuddy/v1/chat/completions`，WorkBuddy 的本机 API Key 为 `workbuddy-local`。OpenCodex 的 `workbuddy` provider 使用 `openai-chat` adapter，并指向 `http://127.0.0.1:58100/workbuddy/v1`。旧的无前缀 `/v1` 别名已删除，升级后需重新点击「配置 / 刷新 WorkBuddy 代理」写入新地址。
 - 代理按 `workbuddy-cliproxy` 的实现调用 WorkBuddy `/v2/chat/completions`，上游保持强制流式；客户端 `stream: true` 返回 SSE，`stream: false` 或省略时返回标准 Chat Completion JSON，方便接入其他软件。代理还会替换两句上游拦截模板，并将 hy3 系列固定为 `reasoning_effort=high`。
-- Anthropic 客户端可直连 `POST /workbuddy/v1/messages`。如果客户端自动追加 `/v1/messages`，将 Base URL 设为 `http://127.0.0.1:58100/workbuddy`，用同一个本机 API Key 和 `/workbuddy/v1/models` 中的模型 ID。此入口由 Codex Helper 直接转换协议，支持流式与非流式响应，以及由客户端执行的自定义工具。
+- Anthropic 客户端可直连 `POST /workbuddy/v1/messages`。如果客户端自动追加 `/v1/messages`，将 Base URL 设为 `http://127.0.0.1:58100/workbuddy`，用同一个本机 API Key 和 `/workbuddy/v1/models` 中的模型 ID。此入口由 AI Subscription Bar 直接转换协议，支持流式与非流式响应，以及由客户端执行的自定义工具。
 - 在 WorkBuddy 的「更多…」里点「导入 Claude Desktop 3P」，会启动本机代理并把 WorkBuddy 设为 Claude Desktop 的当前配置。重复导入会更新同一个条目，重新打开 Claude Desktop 后生效。选择器只显示 DeepSeek V4.1 Flash，支持选择 effort。代理将 Claude Desktop 的模型别名和所选档位转成 WorkBuddy 的 `deepseek-v4.1-flash` 和 `reasoning_effort`。
 - 同一「更多…」里的「导入到 T3 Code」把 WorkBuddy 接进 T3 Code 的 Pi provider：写 `~/.pi/agent/models.json` 的 `workbuddy` provider（本机代理地址、`workbuddy-local`、按上游能力标注的上下文/图像/推理档位，只导对话模型），并在 `~/.t3/userdata/settings.json` 写入 `workbuddy` 实例（`driver: pi`、`binaryPath` 指向已有的 Pi，缺失时用 npm 装到 `~/.pi/workbuddy-runtime`、`launchArgs: --approve`）。两处都只替换 `workbuddy` 自己，其他 provider、实例和其他设置原样保留；重复导入只刷新模型列表。T3 Code 监听 settings.json，保存后立即生效，重新打开最稳。
 - 其他本机客户端可用 `GET http://127.0.0.1:58100/model` 读取 WorkBuddy 模型列表。带上 `Authorization: Bearer <API Key>` 或 `x-api-key`，模型条目在响应的 `data` 数组中。
@@ -42,7 +42,7 @@
 
 从 2026-11-09 00:00（北京时间）起，费用估算还会在每次刷新时读取 `$OPENCODEX_HOME/usage.jsonl`（默认 `~/.opencodex/usage.jsonl`）里已报告的 GPT 用量。原生记录优先，能唯一匹配时补齐缺失的计价字段；无法唯一匹配的重叠记录保留原生用量。代理独有的记录按现有标准／Fast 规则估价，并沿用现有 iCloud 用量同步。
 
-GPT 文本模型费率由仓库每天从 [LiteLLM 公共定价目录](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) 同步到 Sparkle 更新源。Codex Helper 在检查更新时接收并缓存目录，离线可使用缓存或安装包自带的快照。新模型按日志中的模型 ID 查价，费率未收录时提示「费率待更新」。已有用量会在收到费率后重新估算。
+GPT 文本模型费率由仓库每天从 [LiteLLM 公共定价目录](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json) 同步到 Sparkle 更新源。AI Subscription Bar 在检查更新时接收并缓存目录，离线可使用缓存或安装包自带的快照。新模型按日志中的模型 ID 查价，费率未收录时提示「费率待更新」。已有用量会在收到费率后重新估算。
 
 ## 工具与搜索能力
 
@@ -58,11 +58,11 @@ WorkBuddy Chat Completions 代理支持普通 `type: "function"` 工具，并把
 - HTTP 401 只刷新当前账号 Token 并重试一次；普通 HTTP 500、网络错误不会切号。所有账号均不可用时，错误原样返回。
 - SSE 已经开始输出后不会中途切换账号，避免同一条回答混入两个账号的状态。
 - 「每日自动签到」会依次检查账号池中的全部账号，每个账号每天最多自动尝试一次；单个账号失败不会阻断其他账号。手动「立即签到」只操作当前优先账号。
-- 账号元数据和 Token 明文保存在 `~/Library/Application Support/Codex Helper/wb-accounts.plist`（权限 `0600`）。Codex Helper 不会主动切换或覆盖 WorkBuddy App 当前登录的账号。
+- 账号元数据和 Token 明文保存在 `~/Library/Application Support/AI Subscription Bar/wb-accounts.plist`（权限 `0600`）。AI Subscription Bar 不会主动切换或覆盖 WorkBuddy App 当前登录的账号。
 
 ## Debug Mode
 
-菜单中的「Debug Mode」默认关闭，仅本次运行有效，重启应用后恢复关闭。开启后每条经过本地代理的 Chat 请求保存为 `~/Downloads/CodexHelper-Debug/提供商/模型/时间戳_唯一ID.txt`；「打开 Debug 日志目录」可直接查看。
+菜单中的「Debug Mode」默认关闭，仅本次运行有效，重启应用后恢复关闭。开启后每条经过本地代理的 Chat 请求保存为 `~/Downloads/AISubscriptionBar-Debug/提供商/模型/时间戳_唯一ID.txt`；「打开 Debug 日志目录」可直接查看。
 
 日志包含 Helper 收到的完整文本请求（系统提示词、历史消息、工具定义和参数）、每次上游尝试实际发送的 JSON、HTTP 状态、上游错误正文和响应耗时；不保存完整回答。只能看到 OpenCodex 转换后交给 Helper 的请求，无法还原转换前的 Claude Desktop 原始请求。调用方传入 `X-Request-ID` 或 `X-OCX-Request-ID` 时一并保存，否则使用本地 ID。
 
@@ -74,7 +74,7 @@ WorkBuddy Chat Completions 代理支持普通 `type: "function"` 工具，并把
 
 若希望开机自动运行，可先将应用移到固定目录，再在「系统设置 → 通用 → 登录项」中添加该应用。
 
-源码按 `CodexQuotaBar.swift`、`CodexQuotaHistory.swift`、`CodexTokenUsage.swift`、`CodexUsageSync.swift`、`CodexResponseTiming.swift`、`CodexBackgroundUsage.swift`、`WorkBuddyAccountPool.swift`、`WorkBuddyClient.swift` 和 `WorkBuddyProxy.swift` 分层（`WorkBuddyProxy.swift` 承载代理 listener）。安装 Xcode Command Line Tools 后，在此目录运行 `sh build.sh` 即可重新编译并运行内置检查；生成的 `.build/` 和 `Codex Helper.app/` 不纳入 Git。`--check` 验证 Codex 额度，`--check-token-usage` 只读查询官方周额度周期并检查本地 Token 分类用量（周期查询失败仍可统计今日），`--check-workbuddy` 验证 WorkBuddy 积分和模型，`--serve-proxy` 可单独运行代理路由；验证时可用环境变量 `CODEX_HELPER_PROXY_PORT` 换端口、`CODEX_HELPER_WORKBUDDY=0` 关闭路由。
+源码按 `AISubscriptionBar.swift`、`CodexQuotaHistory.swift`、`CodexTokenUsage.swift`、`UsageSync.swift`、`CodexResponseTiming.swift`、`CodexBackgroundUsage.swift`、`WorkBuddyAccountPool.swift`、`WorkBuddyClient.swift` 和 `WorkBuddyProxy.swift` 分层（`WorkBuddyProxy.swift` 承载代理 listener）。安装 Xcode Command Line Tools 后，在此目录运行 `sh build.sh` 即可重新编译并运行内置检查；生成的 `.build/` 和 `AI Subscription Bar.app/` 不纳入 Git。`--check` 验证 Codex 额度，`--check-token-usage` 只读查询官方周额度周期并检查本地 Token 分类用量（周期查询失败仍可统计今日），`--check-workbuddy` 验证 WorkBuddy 积分和模型，`--serve-proxy` 可单独运行代理路由；验证时可用环境变量 `CODEX_HELPER_PROXY_PORT` 换端口、`CODEX_HELPER_WORKBUDDY=0` 关闭路由。
 
 参考：[官方 App Server 文档](https://learn.chatgpt.com/docs/app-server)。
 
@@ -83,12 +83,12 @@ WorkBuddy Chat Completions 代理支持普通 `type: "function"` 工具，并把
 
 ## iCloud 多端合并统计
 
-在每台使用同一 Apple 账号、同一 Codex／ChatGPT 账号的 Mac 上，打开「设置… → 通过 iCloud 同步用量」并保存。此开关默认关闭；首次开启会回填本机仍保留的历史记录。应用自动使用 iCloud Drive 的 `Codex Helper/Usage/v1` 目录，无需同步整个 `.codex` 目录或部署服务。
+在每台使用同一 Apple 账号、同一 Codex／ChatGPT 账号的 Mac 上，打开「设置… → 通过 iCloud 同步用量」并保存。此开关默认关闭；首次开启会回填本机仍保留的历史记录。应用自动使用 iCloud Drive 的 `AI Subscription Bar/Usage/v1` 目录，无需同步整个 `.codex` 目录或部署服务。
 
 - 每台设备只写自己的日期文件，每分钟检查和交换一次；包含稳定事件指纹、时间、模型、档位、token 分项和设备名，不包含对话、提示词、工具内容、登录密钥或 Token。
 - 「统计来源」可选全部设备或单台设备，设备项下方直接显示数据更新时间，无需悬停。全部设备按事件指纹去重；复制、分叉历史可能同时出现在多个设备的来源视图，因此各设备小计不能直接相加。设备来源表示哪台机器提供了记录，不能用于还原复制历史的实际执行地点。
 - 同步的是每次请求的 token 分项，费用在查看端按当前版本的统一规则重新估算；继续区分标准／Fast、缓存命中／写入等。重复事件元数据不全时优先采用已确认信息，模型或已知档位冲突时无法确认的费用按 $0，并显示提示。
-- 本机缓存保存在 `~/Library/Application Support/Codex Helper/UsageCache/v1`。断网、文件尚未下载或云端文件损坏时保留上次有效数据；未上传的本机用量稍后自动重试。系统 iCloud 同步有延迟，设备数据更新时间不等于其他设备已经收到全部记录。
+- 本机缓存保存在 `~/Library/Application Support/AI Subscription Bar/UsageCache/v1`。断网、文件尚未下载或云端文件损坏时保留上次有效数据；未上传的本机用量稍后自动重试。系统 iCloud 同步有延迟，设备数据更新时间不等于其他设备已经收到全部记录。
 - 关闭开关会恢复仅统计本机原始记录，停止后续收发；不会删除此前已同步的文件或缓存。历史日志缺失、没有稳定事件信息的记录无法凭空补齐。当前版本不区分同一机器历史上的不同 Codex 账号，请勿将不同 Codex 账号的记录混入同一 iCloud 统计目录。
 
 `sh Tests/check-ui.sh` 可检查浅色／深色界面、设置控件与日期查询。内置同步自检覆盖双设备去重、同设备并发写入、离线重启与补传、损坏文件回退、元数据冲突、历史回填及导出字段白名单。测试需要正常 macOS 文件协调服务；受限的自动化沙箱可能需放行该服务。
@@ -107,5 +107,5 @@ iCloud 仅增加可选的响应秒数字段，事件指纹不变，重复记录�
 - 同时处理会话中的 `token_count` 和原生 `token_usage_record`，补录只有原生记录的请求。以响应标识的哈希和旧事件指纹关联同一次调用，会话事件、原生事件、复制历史及 iCloud 副本只计一次；历史上已经存在的指纹保持不变。为正确识别这些别名，所有设备都应升级至 1.9.7 或以上。
 - 读取 `~/Library/Logs/com.openai.codex/` 中明确的 `ephemeral_generation_token_usage` 事件，不对功能名作白名单限制。标题、描述、后台建议、安全检查及其他符合该事件格式的后台请求均会纳入；失败请求若报告非零用量，也会计入。
 - 后台记录按日志给出的模型、档位、输入、缓存和输出字段统计，不依据任务名称猜模型。原生补录若没有明确记录请求档位，不从其他请求推定；缺失价格或计价必需字段时仍按 $0；菜单隐藏估算费用为零的模型与区间，但底层 token、去重和同步数据仍保留。诊断命令仍展示完整用量。
-- 后台用量元数据缓存于 `~/Library/Application Support/Codex Helper/BackgroundUsage/v1.json`，日志轮换后保留已读取的数据。缓存与 iCloud 不包含原始日志、标题内容、提示词或凭据；响应标识只存哈希。
+- 后台用量元数据缓存于 `~/Library/Application Support/AI Subscription Bar/BackgroundUsage/v1.json`，日志轮换后保留已读取的数据。缓存与 iCloud 不包含原始日志、标题内容、提示词或凭据；响应标识只存哈希。
 - 记忆任务只要留下明确的原生或后台用量记录就会计入。任务状态数据库中的“完成／失败”记录不是 token 凭据，不从状态或时间推算用量；未记录或在采集前已删除的历史无法还原。`codex-auto-review` 继续按此前约定完全排除。

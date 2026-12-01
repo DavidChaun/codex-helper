@@ -31,7 +31,7 @@ jobs:
             git push origin HEAD:main
           fi
           curl -fsSL --retry 3 --max-time 60 \
-            https://davidchaun.github.io/codex-helper/appcast.xml -o "$RUNNER_TEMP/live-appcast.xml"
+            https://davidchaun.github.io/ai-subscription-bar/appcast.xml -o "$RUNNER_TEMP/live-appcast.xml"
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || ! cmp -s appcast.xml "$RUNNER_TEMP/live-appcast.xml"; then
             gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds" --silent
           fi
