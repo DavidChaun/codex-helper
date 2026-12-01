@@ -1229,12 +1229,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     var ocxBusy = false
     var ocxChecking = false
     var workBuddyState: WorkBuddyAccountState?
+    var workBuddyUpdated: Date?
     var workBuddyModels: [WorkBuddyModel] = []
     var workBuddyError: String?
     var workBuddyBusy = false
     var t3CodeBusy = false
+    private var lastWorkBuddyBackgroundRefresh: Date?
+    private let workBuddyBackgroundInterval: TimeInterval = 300
     private var modelLatencies: [String: ModelLatency] = [:]
     private var menuTracking = false
+    private var allowLiveMenuUpdate = false
     var featureDefaults = UserDefaults.standard
     let importQueue = DispatchQueue(label: "local.aisubscriptionbar.t3-import")
     var availableProviders: [QuotaProvider] {
@@ -1372,6 +1376,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         timer = Timer.scheduledTimer(timeInterval: refreshInterval, target: self, selector: #selector(refreshAll), userInfo: nil, repeats: true)
     }
 
+    private func isQuotaStale(_ date: Date?) -> Bool {
+        guard let date else { return true }
+        return Date().timeIntervalSince(date) > max(30, refreshInterval * 3)
+    }
+
+    private func isExtendedQuotaStale(_ date: Date?) -> Bool {
+        guard let date else { return true }
+        return Date().timeIntervalSince(date) > max(60, refreshInterval * 6)
+    }
+
+    private func activeProviderHasEmptyData() -> Bool {
+        switch activeProvider {
+        case .codex: return quota == nil
+        case .gemini: return geminiQuota == nil
+        case .antigravity: return antigravityQuota == nil
+        case .colab: return colabQuota == nil
+        case .workBuddy: return workBuddyState == nil
+        }
+    }
+
     @objc func refreshAll() {
         switch activeProvider {
         case .codex: refresh()
@@ -1380,7 +1404,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         case .colab: if colabEnabled { refreshColab() }
         case .workBuddy: if workBuddyEnabled { refreshWorkBuddy(autoClaim: true) }
         }
-        if activeProvider != .workBuddy, workBuddyEnabled { refreshWorkBuddy(autoClaim: true) }
+        if activeProvider != .workBuddy, workBuddyEnabled {
+            let shouldBackgroundRefresh = lastWorkBuddyBackgroundRefresh.map {
+                Date().timeIntervalSince($0) >= workBuddyBackgroundInterval
+            } ?? true
+            if shouldBackgroundRefresh { refreshWorkBuddy(autoClaim: true) }
+        }
+    }
+
+    @objc func refreshCurrentProviderNow() {
+        switch activeProvider {
+        case .codex:
+            refresh()
+            if openCodexEnabled, !ocxBusy { refreshOcxStatus() }
+        case .gemini:
+            refreshGemini()
+        case .antigravity:
+            refreshAntigravity()
+        case .colab:
+            if colabEnabled { refreshColab() }
+        case .workBuddy:
+            if workBuddyEnabled { refreshWorkBuddy(autoClaim: true) }
+        }
     }
 
     @objc func selectProviderSegment(_ sender: AnyObject) {
@@ -1402,18 +1447,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         updateStatusBar()
         switch target {
         case .codex:
-            if quota == nil { refresh() }
+            if quota == nil || error != nil { refresh() }
+            else if tokenUsage == nil || tokenUsageError != nil { refreshTokenUsage() }
         case .gemini:
-            if geminiQuota == nil { refreshGemini() }
+            if geminiQuota == nil || geminiError != nil { refreshGemini() }
         case .antigravity:
-            if antigravityQuota == nil { refreshAntigravity() }
-            refreshAntigravityTokenUsage()
+            if antigravityQuota == nil || antigravityError != nil {
+                refreshAntigravity()
+            } else if antigravityTokenUsage == nil || antigravityTokenUsageError != nil || isQuotaStale(antigravityUpdated) {
+                refreshAntigravityTokenUsage()
+            }
         case .colab:
-            if colabEnabled, colabQuota == nil { refreshColab() }
+            if colabEnabled, colabQuota == nil || colabError != nil { refreshColab() }
         case .workBuddy:
-            if workBuddyEnabled, workBuddyState == nil { refreshWorkBuddy(autoClaim: true) }
+            if workBuddyEnabled, workBuddyState == nil || workBuddyError != nil { refreshWorkBuddy(autoClaim: true) }
         }
         if menuTracking, let menu = status?.menu {
+            allowLiveMenuUpdate = activeProviderHasEmptyData()
             DispatchQueue.main.async {
                 self.populateMenu(menu, keepFirstItem: true)
                 menu.update()
@@ -1464,6 +1514,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         let activeID = activeProvider == .antigravity ? "antigravity" : "codex"
         let inputs = dashboardInputs()
         UsageDashboard.open(activeProviderID: activeID, codex: inputs.codex, antigravity: inputs.antigravity)
+        if quota == nil { refresh() } else if tokenUsage == nil { refreshTokenUsage() }
+        if antigravityQuota == nil { refreshAntigravity() } else if antigravityTokenUsage == nil { refreshAntigravityTokenUsage() }
     }
 
     private func syncUsageDashboardIfActive() {
@@ -1665,7 +1717,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         case .gemini: return (geminiQuota, geminiUpdated, geminiError, geminiRefreshing)
         case .antigravity: return (antigravityQuota, antigravityUpdated, antigravityError, antigravityRefreshing)
         case .colab: return (nil, colabUpdated, colabError, colabRefreshing)
-        case .workBuddy: return (nil, nil, workBuddyError, workBuddyBusy)
+        case .workBuddy: return (nil, workBuddyUpdated, workBuddyError, workBuddyBusy)
         }
     }
 
@@ -1742,9 +1794,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     func render() {
         updateStatusBar()
         if menuTracking {
-            if let menu = status?.menu {
+            if allowLiveMenuUpdate, let menu = status?.menu {
                 populateMenu(menu, keepFirstItem: true)
                 menu.update()
+                if !activeProviderHasEmptyData() { allowLiveMenuUpdate = false }
             }
             return
         }
@@ -2236,6 +2289,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         menu.addItem(moreItem)
         menu.addItem(.separator())
     }
+        let refreshNow = NSMenuItem(title: state.refreshing ? "正在刷新…" : "立即刷新",
+                                    action: #selector(refreshCurrentProviderNow),
+                                    keyEquivalent: "r")
+        refreshNow.target = self
+        refreshNow.isEnabled = !state.refreshing
+        menu.addItem(refreshNow)
         let update = NSMenuItem(title: "检查更新…",
                                 action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
                                 keyEquivalent: "")
@@ -2263,20 +2322,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
 
     func menuWillOpen(_ menu: NSMenu) {
         menuTracking = true
+        allowLiveMenuUpdate = activeProviderHasEmptyData()
         switch activeProvider {
-        case .codex: refreshTokenUsage()
+        case .codex:
+            if quota == nil || error != nil || isQuotaStale(updated) {
+                refresh()
+            } else if tokenUsage == nil || tokenUsageError != nil {
+                refreshTokenUsage()
+            }
         case .gemini:
-            if !geminiRefreshing { refreshGemini() }
+            if !geminiRefreshing, (geminiQuota == nil || geminiError != nil || isQuotaStale(geminiUpdated)) {
+                refreshGemini()
+            }
         case .antigravity:
-            refreshAntigravityTokenUsage()
-            if !antigravityRefreshing { refreshAntigravity() }
+            if !antigravityRefreshing, (antigravityQuota == nil || antigravityError != nil || isQuotaStale(antigravityUpdated)) {
+                refreshAntigravity()
+            } else if antigravityTokenUsage == nil || antigravityTokenUsageError != nil {
+                refreshAntigravityTokenUsage()
+            }
         case .colab:
-            if colabEnabled, !colabRefreshing { refreshColab() }
+            if colabEnabled, !colabRefreshing, (colabQuota == nil || colabError != nil || isExtendedQuotaStale(colabUpdated)) {
+                refreshColab()
+            }
         case .workBuddy:
-            if workBuddyEnabled, !workBuddyBusy { refreshWorkBuddy(autoClaim: true) }
+            if workBuddyEnabled, !workBuddyBusy, (workBuddyState == nil || workBuddyError != nil || isExtendedQuotaStale(workBuddyUpdated)) {
+                refreshWorkBuddy(autoClaim: true)
+            }
         }
-        if !ocxBusy { refreshOcxStatus() }
-        if activeProvider != .workBuddy, workBuddyEnabled, !workBuddyBusy { refreshWorkBuddy(autoClaim: true) }
+        if activeProvider == .codex, openCodexEnabled, !ocxBusy, ocxStatusText == "OpenCodex Checking…" {
+            refreshOcxStatus()
+        }
     }
 
     @objc func toggleDebugMode() {
@@ -2307,6 +2382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
 
     func menuDidClose(_ menu: NSMenu) {
         menuTracking = false
+        allowLiveMenuUpdate = false
         render()
     }
 
@@ -2346,6 +2422,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             render()
             return
         }
+        lastWorkBuddyBackgroundRefresh = Date()
         workBuddyBusy = true
         render()
         let shouldAutoClaim = autoClaim && autoCheckin
@@ -2382,8 +2459,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 self.workBuddyBusy = false
                 self.workBuddyModels = models
                 switch result {
-                case .success(let state): self.workBuddyState = state; self.workBuddyError = nil
-                case .failure(let error): self.workBuddyError = error.localizedDescription
+                case .success(let state):
+                    self.workBuddyState = state
+                    self.workBuddyUpdated = Date()
+                    self.workBuddyError = nil
+                case .failure(let error):
+                    self.workBuddyError = error.localizedDescription
                 }
                 self.render()
             }
