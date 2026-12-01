@@ -211,6 +211,24 @@ enum AntigravityPricing {
         "claude-mythos-5.1": Rate(input: 10, cached: Decimal(string: "0.25")!, cacheWrite: Decimal(string: "12.50")!, output: 50),
     ]
 
+    /// Official price changes; a record uses the latest entry whose start date is not after it, otherwise `rates`.
+    static let scheduledRates: [String: [(since: Date, rate: Rate)]] = {
+        let dec2026 = ISO8601DateFormatter().date(from: "2026-12-01T00:00:00Z")!
+        let jan2027 = ISO8601DateFormatter().date(from: "2027-01-01T00:00:00Z")!
+        let gemini4 = Rate(input: 4, cached: Decimal(string: "0.20")!, output: 20)
+        let flash = Rate(input: Decimal(string: "1.50")!, cached: Decimal(string: "0.15")!, output: Decimal(string: "7.50")!)
+        return [
+            "gemini-4-carbon": [(dec2026, gemini4)],
+            "gemini-4-argon": [(dec2026, gemini4)],
+            "gemini-3.8-flash": [(jan2027, flash)],
+            "gemini-3.7-flash": [(jan2027, flash)],
+        ]
+    }()
+
+    static func rate(for model: String, at date: Date) -> Rate? {
+        scheduledRates[model]?.last(where: { date >= $0.since })?.rate ?? rates[model]
+    }
+
     /// Maps Antigravity placeholders, config IDs, and display names to canonical model IDs.
     static func normalizeModel(displayName: String?, modelEnum: String?, configID: String?) -> String {
         let candidates = [displayName, modelEnum, configID].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
@@ -267,14 +285,14 @@ enum AntigravityPricing {
         return candidates.first ?? "未知模型"
     }
 
-    static func breakdown(model: String, amounts: CodexTokenAmounts) -> CodexTokenCosts {
+    static func breakdown(model: String, amounts: CodexTokenAmounts, at date: Date) -> CodexTokenCosts {
         guard amounts.valid,
               let uncached = amounts.uncached,
               let cached = amounts.cached,
               let write = amounts.cacheWrite else {
             return CodexTokenCosts(serviceTiers: ["Antigravity"])
         }
-        if let rate = rates[model] {
+        if let rate = rate(for: model, at: date) {
             let promptSize = uncached + cached
             let isLong = rate.longPromptThreshold.map { promptSize >= $0 } ?? false
             let inRate = isLong ? (rate.longInput ?? rate.input) : rate.input
@@ -456,7 +474,7 @@ final class AntigravityTokenUsageReader {
             let date = Date(timeIntervalSince1970: record.occurredAt)
             let dayKey = dayFormatter.string(from: date)
             let group = CodexTokenUsageGroup(model: record.model, tier: .standard)
-            let costs = AntigravityPricing.breakdown(model: record.model, amounts: record.amounts)
+            let costs = AntigravityPricing.breakdown(model: record.model, amounts: record.amounts, at: date)
             if costs.serviceTiers.contains("未收录费率") {
                 unpricedModels.insert(record.model)
             }
@@ -823,6 +841,12 @@ final class AntigravityTokenUsageReader {
         precondition(total.input == 370_000 && total.cached == 150_000 && total.cacheWrite == 20_000 && total.output == 20_000 && total.reasoning == 4_000)
         precondition(today.estimatedUSD == Decimal(string: "0.885")!, "Expected $0.33 + $0.555 = $0.885, got \(today.estimatedUSD)")
         precondition(CodexTokenPricing.dollars(today.estimatedUSD) == "$0.89")
+        let carbonAmounts = CodexTokenAmounts(input: 1_000_000, cached: 0, cacheWrite: 0, output: 1_000_000, reasoning: 0)
+        let iso = ISO8601DateFormatter()
+        precondition(AntigravityPricing.breakdown(model: "gemini-4-carbon", amounts: carbonAmounts,
+                                                  at: iso.date(from: "2026-11-30T23:59:59Z")!).total == 12)
+        precondition(AntigravityPricing.breakdown(model: "gemini-4-carbon", amounts: carbonAmounts,
+                                                  at: iso.date(from: "2026-12-01T00:00:00Z")!).total == 24)
         let geminiPerf = today.performance[CodexTokenUsageGroup(model: "gemini-3.1-pro", tier: .standard)]
         precondition(geminiPerf?.average == 100.0 && geminiPerf?.samples == 1)
         let claudePerf = today.performance[CodexTokenUsageGroup(model: "claude-sonnet-4.6", tier: .standard)]
