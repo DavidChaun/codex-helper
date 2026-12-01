@@ -1207,6 +1207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     var chromeCookieEnabledButton: NSButton?
     var googleCookieField: NSTextField?
     var colabBaselineField: NSTextField?
+    var checkUpdatesButton: NSButton?
     var settingsSaveButton: NSButton?
     var workBuddyState: WorkBuddyAccountState?
     var workBuddyUpdated: Date?
@@ -2273,12 +2274,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         refreshNow.target = self
         refreshNow.isEnabled = !state.refreshing
         menu.addItem(refreshNow)
-        let update = NSMenuItem(title: "检查更新…",
-                                action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
-                                keyEquivalent: "")
-        update.target = updaterController
-        update.isEnabled = updaterController.updater.canCheckForUpdates
-        menu.addItem(update)
         let settings = NSMenuItem(title: "设置…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
@@ -2746,6 +2741,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             googleCookieField?.stringValue = googleCookie
             colabBaselineField?.stringValue = String(Int(colabBaselineUnits))
             intervalField?.stringValue = String(Int(refreshInterval))
+            checkUpdatesButton?.isEnabled = updaterController.updater.canCheckForUpdates
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -2868,6 +2864,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         intervalField = field
         content.addSubview(field)
         content.addSubview(label("秒", frame: NSRect(x: 390, y: 100, width: 28, height: 20), color: .secondaryLabelColor))
+        let checkUpdates = NSButton(title: "检查更新…", target: updaterController, action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)))
+        checkUpdates.frame = NSRect(x: 234, y: 24, width: 92, height: 32)
+        checkUpdates.bezelStyle = .rounded
+        checkUpdates.isEnabled = updaterController.updater.canCheckForUpdates
+        checkUpdatesButton = checkUpdates
+        content.addSubview(checkUpdates)
         let save = NSButton(title: "保存设置", target: self, action: #selector(saveSettings))
         save.frame = NSRect(x: 334, y: 24, width: 102, height: 32)
         save.bezelStyle = .rounded
@@ -2877,7 +2879,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         content.addSubview(save)
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "未知"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "未知"
-        content.addSubview(label("AI Subscription Bar \(version) · Build \(build)", frame: NSRect(x: 26, y: 30, width: 300, height: 18), size: 11, color: .secondaryLabelColor))
+        content.addSubview(label("AI Subscription Bar \(version) · Build \(build)", frame: NSRect(x: 26, y: 30, width: 202, height: 18), size: 11, color: .secondaryLabelColor))
         settingsWindow = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
