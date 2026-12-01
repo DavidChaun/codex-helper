@@ -3,6 +3,22 @@
     <channel>
         <title>AI Subscription Bar</title>
         <item>
+            <title>1.14.0</title>
+            <pubDate>Tue, 01 Dec 2026 12:54:39 +0800</pubDate>
+            <link>https://github.com/DavidChaun/ai-subscription-bar/releases/tag/v1.14.0</link>
+            <sparkle:version>82</sparkle:version>
+            <sparkle:shortVersionString>1.14.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[# AI Subscription Bar 1.14.0
+
+- **内置 Antigravity Session Inspector 插件与一键注入**：在 Antigravity 菜单新增 **Inject Session Inspector Plugin** 勾选项，支持一键安装或卸载内置的 `session-inspector` 插件至 `~/.gemini/config/plugins/session-inspector`（含 MCP 服务、`dist/server.cjs`、`dist/app.html` 与 `/ctx` 技能），自动配置 `bin/start.sh` 可执行权限，可在 Antigravity 中实时查看会话上下文用量、缓存命中率、轮次耗时、费用估算及已加载的技能/规则/插件/MCP 状态。
+
+支持 Apple Silicon（M 系列）Mac，macOS 15 或以上。若更新后遇到系统权限异常，可在终端运行 `tccutil reset All local.aisubscriptionbar` 后重新授权。
+]]></description>
+            <enclosure url="https://github.com/DavidChaun/ai-subscription-bar/releases/download/v1.14.0/AI-Subscription-Bar-1.14.0.zip" length="3057947" type="application/octet-stream" sparkle:edSignature="z/8gpvExRItH6uBq/yW1wVSc4EaDryUJxVim539ef1FRt9hvSrpUL1ng9WqbgBpTl152mIE/DCXW61td0ARrBg=="/>
+        </item>
+        <item>
             <title>1.13.1</title>
             <pubDate>Tue, 01 Dec 2026 11:24:50 +0800</pubDate>
             <link>https://github.com/DavidChaun/ai-subscription-bar/releases/tag/v1.13.1</link>
