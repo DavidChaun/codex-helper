@@ -1,0 +1,7 @@
+{
+  "name": "session-inspector",
+  "description": "Live session context inspector for Antigravity: token usage bar, cache hit rate, turn latency, cost estimate, and active skills, rules, plugins, and MCP servers.",
+  "suggestedPrompts": [
+    "Open the Session Inspector panel"
+  ]
+}

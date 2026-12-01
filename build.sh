@@ -12,6 +12,10 @@ swiftc -swift-version 5 -target arm64-apple-macosx15.0 -module-cache-path ".buil
   AISubscriptionBar.swift GoogleAIQuota.swift AntigravityTokenUsage.swift UsageDashboard.swift CodexQuotaHistory.swift CodexTokenUsage.swift UsageSync.swift CodexResponseTiming.swift CodexBackgroundUsage.swift WorkBuddyAccountPool.swift WorkBuddyClient.swift WorkBuddyProxy.swift WorkBuddyMessages.swift ProxyDebugLog.swift -o ".build/AISubscriptionBar"
 cp ".build/AISubscriptionBar" "$app/Contents/MacOS/AISubscriptionBar"
 cp Resources/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+rm -rf "$app/Contents/Resources/antigravity-plugins/session-inspector"
+mkdir -p "$app/Contents/Resources/antigravity-plugins"
+ditto Resources/antigravity-plugins/session-inspector "$app/Contents/Resources/antigravity-plugins/session-inspector"
+chmod +x "$app/Contents/Resources/antigravity-plugins/session-inspector/bin/start.sh"
 pricing="$app/Contents/Resources/codexPricingV1.json"
 sed -n 's/^ *<codexPricingV1>\(.*\)<\/codexPricingV1>$/\1/p' appcast.xml > "$pricing"
 test -s "$pricing"
@@ -26,8 +30,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleDisplayName</key><string>AI Subscription Bar</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>81</string>
-<key>CFBundleShortVersionString</key><string>1.13.1</string>
+<key>CFBundleVersion</key><string>82</string>
+<key>CFBundleShortVersionString</key><string>1.14.0</string>
 <key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>

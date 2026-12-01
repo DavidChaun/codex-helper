@@ -1486,6 +1486,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         render()
     }
 
+    @objc func toggleAntigravitySessionInspectorPlugin() {
+        do {
+            if AntigravitySessionInspectorPlugin.isInstalled() {
+                try AntigravitySessionInspectorPlugin.uninstall()
+            } else {
+                try AntigravitySessionInspectorPlugin.install()
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Session Inspector 插件操作失败"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+        render()
+    }
+
     private func dashboardInputs() -> (codex: UsageDashboard.ProviderInput, antigravity: UsageDashboard.ProviderInput) {
         let codex = UsageDashboard.ProviderInput(
             id: "codex",
@@ -1973,6 +1990,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         showOther.representedObject = AntigravityStatusBarGroup.other.rawValue
         showOther.attributedTitle = rightCheckTitle("Show Claude and GPT in Bar", checked: antigravityStatusBarGroup == .other)
         menu.addItem(showOther)
+        let injectInspector = NSMenuItem(title: "Inject Session Inspector Plugin", action: #selector(toggleAntigravitySessionInspectorPlugin), keyEquivalent: "")
+        injectInspector.target = self
+        injectInspector.attributedTitle = rightCheckTitle("Inject Session Inspector Plugin", checked: AntigravitySessionInspectorPlugin.isInstalled())
+        menu.addItem(injectInspector)
         menu.addItem(.separator())
         section("费用估算 · USD")
         var addedAgyDashboard = false

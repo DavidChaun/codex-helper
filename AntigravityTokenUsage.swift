@@ -827,5 +827,88 @@ final class AntigravityTokenUsageReader {
         precondition(geminiPerf?.average == 100.0 && geminiPerf?.samples == 1)
         let claudePerf = today.performance[CodexTokenUsageGroup(model: "claude-sonnet-4.6", tier: .standard)]
         precondition(claudePerf?.average == 50.0 && claudePerf?.samples == 1)
+
+        if let bundled = AntigravitySessionInspectorPlugin.bundledSourceURL() {
+            let pluginTemp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("agy-plugin-test-\(UUID().uuidString)", isDirectory: true)
+                .appendingPathComponent("session-inspector", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: pluginTemp.deletingLastPathComponent()) }
+            precondition(!AntigravitySessionInspectorPlugin.isInstalled(at: pluginTemp))
+            try AntigravitySessionInspectorPlugin.install(from: bundled, to: pluginTemp)
+            precondition(AntigravitySessionInspectorPlugin.isInstalled(at: pluginTemp))
+            precondition(FileManager.default.isExecutableFile(atPath: pluginTemp.appendingPathComponent("bin/start.sh").path))
+            try AntigravitySessionInspectorPlugin.uninstall(at: pluginTemp)
+            precondition(!AntigravitySessionInspectorPlugin.isInstalled(at: pluginTemp))
+        }
     }
 }
+
+enum AntigravitySessionInspectorPlugin {
+    static let pluginDirName = "session-inspector"
+    static let requiredRelativePaths = [
+        "plugin.json",
+        "mcp_config.json",
+        "bin/start.sh",
+        "dist/server.cjs",
+        "dist/app.html",
+        "skills/ctx/SKILL.md",
+    ]
+
+    static var defaultInstallURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".gemini/config/plugins", isDirectory: true)
+            .appendingPathComponent(pluginDirName, isDirectory: true)
+    }
+
+    static func bundledSourceURL(fileManager: FileManager = .default) -> URL? {
+        if let resURL = Bundle.main.resourceURL {
+            let candidate = resURL.appendingPathComponent("antigravity-plugins/\(pluginDirName)", isDirectory: true)
+            if fileManager.fileExists(atPath: candidate.appendingPathComponent("plugin.json").path) {
+                return candidate
+            }
+        }
+        let cwdCandidate = URL(fileURLWithPath: fileManager.currentDirectoryPath, isDirectory: true)
+            .appendingPathComponent("Resources/antigravity-plugins/\(pluginDirName)", isDirectory: true)
+        if fileManager.fileExists(atPath: cwdCandidate.appendingPathComponent("plugin.json").path) {
+            return cwdCandidate
+        }
+        return nil
+    }
+
+    static func isInstalled(at installURL: URL = defaultInstallURL, fileManager: FileManager = .default) -> Bool {
+        requiredRelativePaths.allSatisfy { rel in
+            fileManager.fileExists(atPath: installURL.appendingPathComponent(rel).path)
+        }
+    }
+
+    static func install(
+        from sourceURL: URL? = nil,
+        to installURL: URL = defaultInstallURL,
+        fileManager: FileManager = .default
+    ) throws {
+        guard let src = sourceURL ?? bundledSourceURL(fileManager: fileManager) else {
+            throw NSError(
+                domain: "AntigravitySessionInspectorPlugin",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "未找到内置的 Session Inspector 插件资源，请重新构建应用。"]
+            )
+        }
+        let parent = installURL.deletingLastPathComponent()
+        try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
+        if fileManager.fileExists(atPath: installURL.path) || (try? fileManager.destinationOfSymbolicLink(atPath: installURL.path)) != nil {
+            try fileManager.removeItem(at: installURL)
+        }
+        try fileManager.copyItem(at: src, to: installURL)
+        let startScript = installURL.appendingPathComponent("bin/start.sh")
+        if fileManager.fileExists(atPath: startScript.path) {
+            try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: startScript.path)
+        }
+    }
+
+    static func uninstall(at installURL: URL = defaultInstallURL, fileManager: FileManager = .default) throws {
+        if fileManager.fileExists(atPath: installURL.path) || (try? fileManager.destinationOfSymbolicLink(atPath: installURL.path)) != nil {
+            try fileManager.removeItem(at: installURL)
+        }
+    }
+}
+
