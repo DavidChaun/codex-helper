@@ -304,6 +304,21 @@ extension CodexUsageSync {
             let file = try JSONSerialization.jsonObject(with: exported) as! [String: Any]
             for record in file["records"] as! [[String: Any]] { precondition(Set(record.keys).isSubset(of: allowed)) }
         }
+        // 同名不同 deviceID 的历史设备目录应合并为一个展示项，并在单选时聚合所有记录
+        let dupCloud = root.appendingPathComponent("dup-cloud", isDirectory: true)
+        let dupID1 = UUID().uuidString.lowercased()
+        let dupID2 = UUID().uuidString.lowercased()
+        let dupA = CodexUsageSync(cloud: dupCloud, cache: root.appendingPathComponent("dup-cache-a"), deviceID: dupID1, deviceName: "Same Mac")
+        let dupB = CodexUsageSync(cloud: dupCloud, cache: root.appendingPathComponent("dup-cache-b"), deviceID: dupID2, deviceName: "Same Mac")
+        let dupRec1 = CodexUsageRecord(timestamp: "2026-04-06T01:00:00Z", occurredAt: iso.date(from: "2026-04-06T01:00:00Z")!.timeIntervalSince1970,
+                                       model: "gpt-5.4", serviceTier: "default", cumulative: nil,
+                                       amounts: CodexTokenAmounts(input: 100, cached: 0, cacheWrite: 0, output: 10, reasoning: 0))
+        let dupRec2 = CodexUsageRecord(timestamp: "2026-04-06T02:00:00Z", occurredAt: iso.date(from: "2026-04-06T02:00:00Z")!.timeIntervalSince1970,
+                                       model: "gpt-5.4", serviceTier: "default", cumulative: nil,
+                                       amounts: CodexTokenAmounts(input: 200, cached: 0, cacheWrite: 0, output: 20, reasoning: 0))
+        _ = dupA.exchange(local: [dupRec1], selectedDevice: nil, now: now)
+        let mergedDup = dupB.exchange(local: [dupRec2], selectedDevice: dupID2, now: now.addingTimeInterval(65))
+        precondition(mergedDup.devices.count == 1 && mergedDup.devices[0].id == dupID2 && mergedDup.records.count == 2)
     }
 }
 
@@ -535,14 +550,27 @@ final class CodexUsageSync {
                 } catch { warnings.insert("部分用量尚未写入 iCloud，下次自动重试") }
             }
         }
-        var records = batches.values.filter { selectedDevice == nil || $0.deviceID == selectedDevice }.flatMap(\.records)
-        if selectedDevice == nil || selectedDevice == deviceID { records += local }
-        let result = merge(records)
-        var devices = Dictionary(grouping: Array(batches.values), by: \.deviceID).map { id, values in
+        var rawDevices = Dictionary(grouping: Array(batches.values), by: \.deviceID).map { id, values in
             let latest = values.max { $0.updated < $1.updated }!
             return CodexUsageDevice(id: id, name: latest.deviceName, updated: latest.updated)
         }
-        if !devices.contains(where: { $0.id == deviceID }) { devices.append(CodexUsageDevice(id: deviceID, name: deviceName, updated: nil)) }
+        if !rawDevices.contains(where: { $0.id == deviceID }) {
+            rawDevices.append(CodexUsageDevice(id: deviceID, name: deviceName, updated: nil))
+        }
+        var devices: [CodexUsageDevice] = []
+        var mergedIDs: [String: Set<String>] = [:]
+        for (name, group) in Dictionary(grouping: rawDevices, by: \.name) {
+            let primary = group.first { $0.id == deviceID }
+                ?? group.max { ($0.updated ?? .distantPast) < ($1.updated ?? .distantPast) }!
+            let latestUpdated = group.compactMap(\.updated).max()
+            let ids = Set(group.map(\.id))
+            devices.append(CodexUsageDevice(id: primary.id, name: name, updated: latestUpdated))
+            for id in ids { mergedIDs[id] = ids }
+        }
+        let selectedIDs = selectedDevice.map { mergedIDs[$0] ?? [$0] }
+        var records = batches.values.filter { selectedIDs == nil || selectedIDs!.contains($0.deviceID) }.flatMap(\.records)
+        if selectedIDs == nil || selectedIDs!.contains(deviceID) { records += local }
+        let result = merge(records)
         let message = Array(Set(warnings)).sorted().joined(separator: "；")
         return CodexUsageSyncResult(records: result, devices: devices.sorted { $0.name < $1.name },
                                    message: message.isEmpty ? "iCloud · 已读取 \(devices.count) 台设备的数据" : "⚠ " + message)

@@ -527,8 +527,16 @@ final class AntigravityTokenUsageReader {
         }
 
         var db: OpaquePointer?
-        guard sqlite3_open_v2(copiedDB.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+        let openStatus = sqlite3_open_v2(copiedDB.path, &db, SQLITE_OPEN_READONLY, nil)
+        if openStatus != SQLITE_OK {
             if let db { sqlite3_close(db) }
+            db = nil
+            guard sqlite3_open_v2(copiedDB.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, db != nil else {
+                if let db { sqlite3_close(db) }
+                throw GoogleQuotaError.parse("无法读取 \(dbURL.lastPathComponent)")
+            }
+        }
+        guard let db else {
             throw GoogleQuotaError.parse("无法读取 \(dbURL.lastPathComponent)")
         }
         defer { sqlite3_close(db) }
@@ -606,7 +614,6 @@ final class AntigravityTokenUsageReader {
                                    stepTimings: [Int64: StepTiming], fallbackTimestamp: Double) -> TurnRecord? {
         var chatModelBytes: Data?
         var stepIndices: [Int64] = []
-        var genUUID: String?
 
         for field in ProtoWireDecoder.decode(data) {
             switch (field.number, field.wireType) {
@@ -616,10 +623,6 @@ final class AntigravityTokenUsageReader {
                 stepIndices.append(contentsOf: ProtoWireDecoder.decodePackedVarints(field.bytes))
             case (2, 0):
                 stepIndices.append(Int64(bitPattern: field.varint))
-            case (4, 2):
-                if let str = String(data: field.bytes, encoding: .utf8), !str.isEmpty {
-                    genUUID = str
-                }
             default:
                 break
             }
@@ -743,7 +746,9 @@ final class AntigravityTokenUsageReader {
             validResponseSeconds = nil
         }
         let model = AntigravityPricing.normalizeModel(displayName: displayName, modelEnum: modelEnum, configID: configID)
-        let dedupKey = genUUID ?? (responseID.map { "\(fileTag):\($0)" } ?? "\(fileTag):row:\(rowIndex)")
+        // Field 4 (`genUUID`) is shared across all tool-loop calls in the same user turn;
+        // deduplicate by per-request `responseID` (falling back to file + row index).
+        let dedupKey = responseID.map { "\(fileTag):\($0)" } ?? "\(fileTag):row:\(rowIndex)"
         return TurnRecord(dedupKey: dedupKey, occurredAt: occurredAt, model: model, amounts: amounts, responseSeconds: validResponseSeconds)
     }
 
@@ -799,7 +804,7 @@ final class AntigravityTokenUsageReader {
             + ProtoWireDecoder.encodeBytesField(20, kv1)
         let gen1 = ProtoWireDecoder.encodeBytesField(1, chat1)
             + ProtoWireDecoder.encodeBytesField(2, ProtoWireDecoder.encodeVarint(0))
-            + ProtoWireDecoder.encodeStringField(4, "conv-1:resp-1")
+            + ProtoWireDecoder.encodeStringField(4, "shared-invocation-uuid")
 
         // Row 2: Claude Sonnet 4.6 via placeholder M35 with explicit ChatStartMetadata timestamp & 50s TTFT + 150s stream = 200s (50.0 tok/s)
         // 100k uncached ($0.30) + 100k cached ($0.03) + 20k cacheWrite ($0.075) + 10k output ($0.15) = $0.555
@@ -819,7 +824,7 @@ final class AntigravityTokenUsageReader {
             + ProtoWireDecoder.encodeBytesField(12, stream150s)
             + ProtoWireDecoder.encodeBytesField(20, kv2)
         let gen2 = ProtoWireDecoder.encodeBytesField(1, chat2)
-            + ProtoWireDecoder.encodeStringField(4, "conv-1:resp-2")
+            + ProtoWireDecoder.encodeStringField(4, "shared-invocation-uuid")
 
         for (idx, payload) in [(Int64(0), gen1), (Int64(1), gen2)] {
             var ins: OpaquePointer?
