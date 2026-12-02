@@ -30,8 +30,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleDisplayName</key><string>AI Subscription Bar</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>83</string>
-<key>CFBundleShortVersionString</key><string>1.14.1</string>
+<key>CFBundleVersion</key><string>84</string>
+<key>CFBundleShortVersionString</key><string>1.14.2</string>
 <key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
