@@ -3,6 +3,22 @@
     <channel>
         <title>AI Subscription Bar</title>
         <item>
+            <title>1.14.3</title>
+            <pubDate>Wed, 02 Dec 2026 10:27:13 +0800</pubDate>
+            <link>https://github.com/DavidChaun/ai-subscription-bar/releases/tag/v1.14.3</link>
+            <sparkle:version>85</sparkle:version>
+            <sparkle:shortVersionString>1.14.3</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[# AI Subscription Bar 1.14.3
+
+- **防止 Antigravity 跨版本升级产生重复计费**：在同步合并阶段对 `antigravity` 来源记录按内容指纹 `id` 归并，避免旧版本（`genUUID`）与新版本（`responseID`）的 `requestKey` 变更导致同一条历史记录被重复计算或触发请求标识冲突告警。
+
+支持 Apple Silicon（M 系列）Mac，macOS 15 或以上。若更新后遇到系统权限异常，可在终端运行 `tccutil reset All local.aisubscriptionbar` 后重新授权。
+]]></description>
+            <enclosure url="https://github.com/DavidChaun/ai-subscription-bar/releases/download/v1.14.3/AI-Subscription-Bar-1.14.3.zip" length="3057545" type="application/octet-stream" sparkle:edSignature="txdV5vFalIQAIsyL5lZTcQuW1V5GW0thDMERhlT4v6MBWuNfDU9VoaBGJ6w+WNZseGuz2ICp03ubbZvx2WZ6Ag=="/>
+        </item>
+        <item>
             <title>1.14.2</title>
             <pubDate>Wed, 02 Dec 2026 10:13:26 +0800</pubDate>
             <link>https://github.com/DavidChaun/ai-subscription-bar/releases/tag/v1.14.2</link>
