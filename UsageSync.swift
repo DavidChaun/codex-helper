@@ -59,13 +59,14 @@ struct CodexUsageRecord: Codable, Equatable {
     static func merged(_ records: [CodexUsageRecord], warnings: inout Set<String>) -> [CodexUsageRecord] {
         let valid = records.filter { $0.valid && $0.model != "codex-auto-review" }
         var keys: [String: Set<String>] = [:]
-        for record in valid {
+        for record in valid where record.source != "antigravity" {
             if let key = record.requestKey {
                 for alias in [record.id] + (record.aliases ?? []) { keys[alias, default: []].insert(key) }
             }
         }
         if keys.values.contains(where: { $0.count > 1 }) { warnings.insert("部分重复记录的请求标识冲突，已优先采用明确标识的请求") }
-        let groups = Dictionary(grouping: valid.filter { $0.requestKey != nil || (keys[$0.id]?.count ?? 0) <= 1 }) { record in
+        let groups = Dictionary(grouping: valid.filter { $0.source == "antigravity" || $0.requestKey != nil || (keys[$0.id]?.count ?? 0) <= 1 }) { record in
+            if record.source == "antigravity" { return "agy:" + record.id }
             if let key = record.requestKey ?? keys[record.id]?.first { return "request:" + key }
             return "event:" + record.id
         }
@@ -319,6 +320,17 @@ extension CodexUsageSync {
         _ = dupA.exchange(local: [dupRec1], selectedDevice: nil, now: now)
         let mergedDup = dupB.exchange(local: [dupRec2], selectedDevice: dupID2, now: now.addingTimeInterval(65))
         precondition(mergedDup.devices.count == 1 && mergedDup.devices[0].id == dupID2 && mergedDup.records.count == 2)
+        // Antigravity 跨版本升级变更 requestKey 算法时，同 id 记录应去重合并且不报冲突告警
+        let agyAmounts = CodexTokenAmounts(input: 66_043, cached: 0, cacheWrite: 0, output: 921, reasoning: 510)
+        let agyTS = "2026-12-02T01:56:13Z"
+        let agyAt = iso.date(from: agyTS)!.timeIntervalSince1970
+        let agyOld = CodexUsageRecord(timestamp: agyTS, occurredAt: agyAt, model: "gemini-4-neon", serviceTier: "default",
+                                      cumulative: nil, amounts: agyAmounts, requestKey: CodexUsageRecord.digest(Data("agy:old-gen-uuid".utf8)), source: "antigravity")
+        let agyNew = CodexUsageRecord(timestamp: agyTS, occurredAt: agyAt, model: "gemini-4-neon", serviceTier: "default",
+                                      cumulative: nil, amounts: agyAmounts, requestKey: CodexUsageRecord.digest(Data("agy:conv:resp-1".utf8)), source: "antigravity")
+        var agyWarnings = Set<String>()
+        let agyMerged = CodexUsageRecord.merged([agyOld, agyNew], warnings: &agyWarnings)
+        precondition(agyMerged.count == 1 && agyWarnings.isEmpty)
     }
 }
 
