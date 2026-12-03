@@ -1195,6 +1195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     private var tokenStartPicker: NSDatePicker?
     private var tokenEndPicker: NSDatePicker?
     var timer: Timer?
+    var backgroundTimer: Timer?
     var workBuddyTimer: Timer?
     var settingsWindow: NSWindow?
     var intervalField: NSTextField?
@@ -1217,6 +1218,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     var t3CodeBusy = false
     private var lastWorkBuddyBackgroundRefresh: Date?
     private let workBuddyBackgroundInterval: TimeInterval = 300
+    private var lastProviderRefresh: [QuotaProvider: Date] = [:]
+    private let inactiveBackgroundInterval: TimeInterval = 600
     private var modelLatencies: [String: ModelLatency] = [:]
     private var menuTracking = false
     private var allowLiveMenuUpdate = false
@@ -1385,12 +1388,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         applyProxyRouteState()
         refreshAll()
         resetTimer()
+        resetBackgroundTimer()
         resetWorkBuddyTimer()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshAll), name: NSWorkspace.didWakeNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(workBuddyWake), name: NSWorkspace.didWakeNotification, object: nil)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        timer?.invalidate()
+        backgroundTimer?.invalidate()
         workBuddyTimer?.invalidate()
         workBuddyProxy.stop()
     }
@@ -1403,6 +1409,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     func resetTimer() {
         timer?.invalidate()
         timer = Timer.scheduledTimer(timeInterval: refreshInterval, target: self, selector: #selector(refreshAll), userInfo: nil, repeats: true)
+    }
+
+    func resetBackgroundTimer() {
+        backgroundTimer?.invalidate()
+        backgroundTimer = Timer.scheduledTimer(timeInterval: inactiveBackgroundInterval, target: self, selector: #selector(refreshInactiveProviders), userInfo: nil, repeats: true)
+    }
+
+    @objc func refreshInactiveProviders() {
+        let now = Date()
+        for provider in availableProviders where provider != activeProvider && provider != .workBuddy {
+            if let last = lastProviderRefresh[provider], now.timeIntervalSince(last) < inactiveBackgroundInterval {
+                continue
+            }
+            switch provider {
+            case .codex: refresh()
+            case .gemini: refreshGemini()
+            case .antigravity: refreshAntigravity()
+            case .colab: refreshColab()
+            case .workBuddy: break
+            }
+        }
     }
 
     private func isQuotaStale(_ date: Date?) -> Bool {
@@ -1439,6 +1466,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             } ?? true
             if shouldBackgroundRefresh { refreshWorkBuddy(autoClaim: true) }
         }
+        refreshInactiveProviders()
     }
 
     @objc func refreshCurrentProviderNow() {
@@ -1578,8 +1606,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
 
     @objc func refreshGemini() {
         guard !geminiRefreshing else { return }
+        lastProviderRefresh[.gemini] = Date()
         geminiRefreshing = true
-        if !menuTracking { render() } else { updateStatusBar() }
+        if activeProvider == .gemini {
+            if !menuTracking { render() } else { updateStatusBar() }
+        }
         let cookie = googleCookie
         let useChrome = chromeCookieEnabled
         DispatchQueue.global(qos: .utility).async {
@@ -1594,7 +1625,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 case .failure(let failure):
                     self.geminiError = failure.localizedDescription
                 }
-                self.render()
+                if self.activeProvider == .gemini { self.render() }
             }
         }
     }
@@ -1602,8 +1633,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     @objc func refreshAntigravity() {
         refreshAntigravityTokenUsage()
         guard !antigravityRefreshing else { return }
+        lastProviderRefresh[.antigravity] = Date()
         antigravityRefreshing = true
-        if !menuTracking { render() } else { updateStatusBar() }
+        if activeProvider == .antigravity {
+            if !menuTracking { render() } else { updateStatusBar() }
+        }
         DispatchQueue.global(qos: .utility).async {
             let result = Result { try AntigravityQuotaReader.readQuota() }
             DispatchQueue.main.async {
@@ -1617,7 +1651,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 case .failure(let failure):
                     self.antigravityError = failure.localizedDescription
                 }
-                self.render()
+                if self.activeProvider == .antigravity { self.render() }
             }
         }
     }
@@ -1655,15 +1689,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                     self.antigravityTokenUsageError = error.localizedDescription
                 }
                 self.syncUsageDashboardIfActive()
-                self.render()
+                if self.activeProvider == .antigravity { self.render() }
             }
         }
     }
 
     @objc func refreshColab() {
         guard colabEnabled, !colabRefreshing else { return }
+        lastProviderRefresh[.colab] = Date()
         colabRefreshing = true
-        if !menuTracking { render() } else { updateStatusBar() }
+        if activeProvider == .colab {
+            if !menuTracking { render() } else { updateStatusBar() }
+        }
         let cookie = googleCookie
         let baseline = colabBaselineUnits
         let useChrome = chromeCookieEnabled
@@ -1679,7 +1716,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 case .failure(let failure):
                     self.colabError = failure.localizedDescription
                 }
-                self.render()
+                if self.activeProvider == .colab { self.render() }
             }
         }
     }
@@ -1706,8 +1743,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     @objc func refresh() {
         refreshTokenUsage()
         guard !refreshing else { return }
+        lastProviderRefresh[.codex] = Date()
         refreshing = true
-        if !menuTracking { render() } else { updateStatusBar() }
+        if activeProvider == .codex {
+            if !menuTracking { render() } else { updateStatusBar() }
+        }
         DispatchQueue.global(qos: .utility).async {
             let result = Result { try readQuota() }
             DispatchQueue.main.async {
@@ -1721,7 +1761,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 case .failure(let failure):
                     self.error = (failure as? QueryError)?.rawValue ?? QueryError.response.rawValue
                 }
-                self.render()
+                if self.activeProvider == .codex { self.render() }
             }
         }
     }
@@ -1758,7 +1798,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                     self.tokenUsageError = error.localizedDescription
                 }
                 self.syncUsageDashboardIfActive()
-                self.render()
+                if self.activeProvider == .codex { self.render() }
             }
         }
     }
