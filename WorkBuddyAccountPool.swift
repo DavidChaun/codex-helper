@@ -70,8 +70,18 @@ final class WorkBuddyAccountPool {
     init() {
         let url = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/AI Subscription Bar/wb-accounts.plist")
-        configuration = (try? PropertyListDecoder().decode(WorkBuddyAccountConfiguration.self,
-                                                            from: Data(contentsOf: url))) ?? .init()
+        var loaded = (try? PropertyListDecoder().decode(WorkBuddyAccountConfiguration.self,
+                                                         from: Data(contentsOf: url))) ?? .init()
+        let beforeCount = loaded.accounts.count
+        loaded.accounts.removeAll { isCorruptedWorkBuddyAccount($0) }
+        if let preferred = loaded.preferredAccountID,
+           !loaded.accounts.contains(where: { $0.id == preferred }) {
+            loaded.preferredAccountID = loaded.accounts.first?.id
+        }
+        configuration = loaded
+        if loaded.accounts.count != beforeCount {
+            try? saveConfiguration()
+        }
     }
 
     var summaries: [WorkBuddyAccountSummary] {
@@ -89,31 +99,56 @@ final class WorkBuddyAccountPool {
     }
 
     @discardableResult
-    func importCurrentAccount() throws -> WorkBuddyAccountSummary {
-        guard let session = try JSONSerialization.jsonObject(with: Data(contentsOf: workBuddyLiveSessionURL)) as? [String: Any],
-              let auth = session["auth"] as? [String: Any],
-              let account = session["account"] as? [String: Any],
-              let accessToken = scalarText(auth["accessToken"]),
-              let userID = scalarText(account["uid"] ?? account["uin"] ?? account["oneidAccountId"]) else {
-            throw WorkBuddyError.message("未检测到有效的 WorkBuddy 登录会话")
+    func saveAccount(userID: String, name: String?, domain: String?, enterpriseID: String?,
+                     accessToken: String, refreshToken: String?) throws -> WorkBuddyAccountSummary {
+        let cleanUserID = userID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanToken = accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUserID.isEmpty, !cleanToken.isEmpty else {
+            throw WorkBuddyError.message("WorkBuddy 登录凭据无效")
         }
-        let domain = scalarText(auth["domain"])
-        let id = (domain ?? "default") + ":" + userID
-        let suffix = String(userID.suffix(4))
-        let name = scalarText(account["nickname"]) ?? "WorkBuddy ···\(suffix)"
-        let enterpriseID = scalarText(account["enterpriseId"] ?? account["enterprise_id"])
-        let secret = WorkBuddyAccountSecret(accessToken: accessToken, refreshToken: scalarText(auth["refreshToken"]))
+        let cleanDomain = domain?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedDomain = (cleanDomain?.isEmpty == false) ? cleanDomain : nil
+        let id = (resolvedDomain ?? "default") + ":" + cleanUserID
+        let suffix = String(cleanUserID.suffix(4))
+        let cleanName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = (cleanName?.isEmpty == false) ? cleanName! : "WorkBuddy ···\(suffix)"
+        let cleanEnterprise = enterpriseID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedEnterprise = (cleanEnterprise?.isEmpty == false) ? cleanEnterprise : nil
+        let cleanRefresh = refreshToken?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secret = WorkBuddyAccountSecret(accessToken: cleanToken,
+                                            refreshToken: (cleanRefresh?.isEmpty == false) ? cleanRefresh : nil)
         try queue.sync {
-            upsertWorkBuddyAccount(.init(id: id, name: name, userID: userID, domain: domain,
-                                         enterpriseID: enterpriseID, enabled: true, addedAt: Date(),
+            upsertWorkBuddyAccount(.init(id: id, name: resolvedName, userID: cleanUserID, domain: resolvedDomain,
+                                         enterpriseID: resolvedEnterprise, enabled: true, addedAt: Date(),
                                          lastUsedAt: nil, cooldowns: [:], rotationLastBalance: nil,
                                          rotationCredits: 0, lastModel: nil, secret: secret),
                                    in: &configuration.accounts)
             configuration.preferredAccountID = id
             try saveConfiguration()
         }
-        return .init(id: id, name: name, preferred: true, enabled: true, remaining: nil,
+        return .init(id: id, name: resolvedName, preferred: true, enabled: true, remaining: nil,
                      limitedModelCount: 0, nearestCooldownEnd: nil)
+    }
+
+    @discardableResult
+    func importCurrentAccount() throws -> WorkBuddyAccountSummary {
+        guard let session = try JSONSerialization.jsonObject(with: Data(contentsOf: workBuddyLiveSessionURL)) as? [String: Any],
+              let auth = session["auth"] as? [String: Any],
+              let account = session["account"] as? [String: Any] else {
+            throw WorkBuddyError.message("未检测到有效的 WorkBuddy 登录会话")
+        }
+        if isWorkBuddyEncryptedWrapper(auth["accessToken"]) || isWorkBuddyEncryptedWrapper(auth["refreshToken"]) {
+            throw WorkBuddyError.message("当前 WorkBuddy 已加密本地会话，请点击「浏览器登录 WorkBuddy 账号…」")
+        }
+        guard let accessToken = scalarText(auth["accessToken"]),
+              let userID = scalarText(account["uid"] ?? account["uin"] ?? account["oneidAccountId"]) else {
+            throw WorkBuddyError.message("未检测到有效的 WorkBuddy 登录会话")
+        }
+        let domain = scalarText(auth["domain"])
+        let name = scalarText(account["nickname"])
+        let enterpriseID = scalarText(account["enterpriseId"] ?? account["enterprise_id"])
+        return try saveAccount(userID: userID, name: name, domain: domain, enterpriseID: enterpriseID,
+                               accessToken: accessToken, refreshToken: scalarText(auth["refreshToken"]))
     }
 
     func contexts(for model: String?) throws -> [WorkBuddyAccountContext] {
@@ -258,6 +293,16 @@ final class WorkBuddyAccountPool {
                                      secret: .init(accessToken: "new", refreshToken: nil)),
                                in: &duplicates)
         precondition(duplicates.map(\.id) == ["a", "c"] && duplicates.last?.secret?.accessToken == "new")
+        precondition(isWorkBuddyEncryptedWrapper(["$wbEncrypted": 1, "envelope": "abc"]))
+        precondition(scalarText(["$wbEncrypted": 1, "envelope": "abc"]) == nil)
+        precondition(scalarText("hello") == "hello" && scalarText(12345) == "12345")
+        let corrupted = WorkBuddyAccountRecord(id: "bad", name: "{ \"$wbEncrypted\" = 1; }", userID: "u4",
+                                               domain: nil, enterpriseID: nil, enabled: true, addedAt: .distantPast,
+                                               lastUsedAt: nil, cooldowns: [:], rotationLastBalance: nil,
+                                               rotationCredits: nil, lastModel: nil,
+                                               secret: .init(accessToken: "{ \"$wbEncrypted\" = 1; }", refreshToken: nil))
+        precondition(isCorruptedWorkBuddyAccount(corrupted))
+        precondition(!isCorruptedWorkBuddyAccount(records[0]))
     }
 
 }
@@ -267,8 +312,24 @@ func workBuddyRotationCredits(previousBalance: Double?, currentBalance: Double,
     accumulated + max(0, (previousBalance ?? currentBalance) - currentBalance)
 }
 
+private func isWorkBuddyEncryptedWrapper(_ value: Any?) -> Bool {
+    guard let dict = value as? [String: Any] else { return false }
+    return (dict["$wbEncrypted"] as? NSNumber)?.intValue == 1 && dict["envelope"] is String
+}
+
+private func isCorruptedWorkBuddyAccount(_ record: WorkBuddyAccountRecord) -> Bool {
+    record.name.contains("$wbEncrypted") || (record.secret?.accessToken.contains("$wbEncrypted") == true)
+}
+
 private func scalarText(_ value: Any?) -> String? {
-    guard let value, !(value is NSNull) else { return nil }
-    let result = String(describing: value).trimmingCharacters(in: .whitespacesAndNewlines)
-    return result.isEmpty ? nil : result
+    switch value {
+    case let str as String:
+        let result = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        return result.isEmpty ? nil : result
+    case let num as NSNumber:
+        if CFGetTypeID(num) == CFBooleanGetTypeID() { return nil }
+        return num.stringValue
+    default:
+        return nil
+    }
 }

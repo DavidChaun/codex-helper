@@ -317,6 +317,164 @@ final class WorkBuddyClient {
         return try snapshot(accountID: context.id)
     }
 
+    struct BrowserLoginSession {
+        let state: String
+        let authURL: URL
+        let endpoint: String
+        let prefixPath: String
+        let version: String
+    }
+
+    func startBrowserLogin() throws -> BrowserLoginSession {
+        let config = loadAuthProductConfig()
+        let encodedPlatform = config.platform.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? config.platform
+        guard let url = URL(string: "\(config.endpoint)/v2\(config.prefixPath)/auth/state?platform=\(encodedPlatform)") else {
+            throw WorkBuddyError.message("WorkBuddy 登录地址无效")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.httpBody = Data("{}".utf8)
+        applyAnonymousAuthHeaders(&request, version: config.version)
+        let (data, response) = try syncRequest(request, timeout: 30)
+        guard (200..<300).contains(response.statusCode),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let payload = root["data"] as? [String: Any],
+              let state = text(payload["state"]),
+              let authURLString = text(payload["authUrl"]),
+              let authURL = URL(string: authURLString) else {
+            throw WorkBuddyError.message("获取 WorkBuddy 登录链接失败（HTTP \(response.statusCode)）")
+        }
+        return BrowserLoginSession(state: state, authURL: authURL, endpoint: config.endpoint,
+                                   prefixPath: config.prefixPath, version: config.version)
+    }
+
+    func completeBrowserLogin(_ session: BrowserLoginSession, timeout: TimeInterval = 180,
+                              shouldCancel: () -> Bool = { false }) throws -> WorkBuddyAccountSummary {
+        let deadline = Date().addingTimeInterval(timeout)
+        let encodedState = session.state.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? session.state
+        guard let tokenURL = URL(string: "\(session.endpoint)/v2\(session.prefixPath)/auth/token?state=\(encodedState)") else {
+            throw WorkBuddyError.message("WorkBuddy 登录轮询地址无效")
+        }
+        var authPayload: [String: Any]?
+        while Date() < deadline {
+            if shouldCancel() { throw WorkBuddyError.message("已取消 WorkBuddy 登录") }
+            var request = URLRequest(url: tokenURL)
+            request.httpMethod = "GET"
+            request.timeoutInterval = 20
+            applyAnonymousAuthHeaders(&request, version: session.version)
+            if let (data, response) = try? syncRequest(request, timeout: 20),
+               (200..<300).contains(response.statusCode),
+               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let payload = root["data"] as? [String: Any],
+               text(payload["accessToken"]) != nil {
+                authPayload = payload
+                break
+            }
+            Thread.sleep(forTimeInterval: 2.0)
+        }
+        guard let auth = authPayload, let accessToken = text(auth["accessToken"]) else {
+            throw WorkBuddyError.message("WorkBuddy 浏览器登录超时，请重试")
+        }
+        let refreshToken = text(auth["refreshToken"])
+        let domain = text(auth["domain"]) ?? URL(string: session.endpoint)?.host
+        let account = try fetchLoggedInAccount(session: session, accessToken: accessToken,
+                                               domain: domain, shouldCancel: shouldCancel)
+        guard let userID = text(account["uid"] ?? account["uin"] ?? account["oneidAccountId"]) else {
+            throw WorkBuddyError.message("登录成功但未获取到 WorkBuddy 账号 ID")
+        }
+        let ssoDomain = (account["sso"] as? [String: Any]).flatMap { text($0["domain"]) }
+        let name = text(account["nickname"])
+        let enterpriseID = text(account["enterpriseId"] ?? account["enterprise_id"])
+        return try accounts.saveAccount(userID: userID, name: name, domain: domain ?? ssoDomain,
+                                        enterpriseID: enterpriseID, accessToken: accessToken,
+                                        refreshToken: refreshToken)
+    }
+
+    private func fetchLoggedInAccount(session: BrowserLoginSession, accessToken: String,
+                                      domain: String?, shouldCancel: () -> Bool) throws -> [String: Any] {
+        let encodedState = session.state.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? session.state
+        if let loginAccountURL = URL(string: "\(session.endpoint)/v2\(session.prefixPath)/login/account?state=\(encodedState)") {
+            for _ in 0..<5 {
+                if shouldCancel() { throw WorkBuddyError.message("已取消 WorkBuddy 登录") }
+                var request = URLRequest(url: loginAccountURL)
+                request.httpMethod = "GET"
+                request.timeoutInterval = 20
+                applyAuthenticatedAccountHeaders(&request, accessToken: accessToken, domain: domain, version: session.version, anonymousUser: true)
+                if let (data, response) = try? syncRequest(request, timeout: 20),
+                   (200..<300).contains(response.statusCode),
+                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let account = root["data"] as? [String: Any],
+                   text(account["uid"] ?? account["uin"] ?? account["oneidAccountId"]) != nil {
+                    return account
+                }
+                Thread.sleep(forTimeInterval: 1.5)
+            }
+        }
+        if let accountsURL = URL(string: "\(session.endpoint)/v2\(session.prefixPath)/accounts") {
+            var request = URLRequest(url: accountsURL)
+            request.httpMethod = "GET"
+            request.timeoutInterval = 20
+            applyAuthenticatedAccountHeaders(&request, accessToken: accessToken, domain: domain, version: session.version, anonymousUser: false)
+            if let (data, response) = try? syncRequest(request, timeout: 20),
+               (200..<300).contains(response.statusCode),
+               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let payload = root["data"] as? [String: Any],
+               let list = payload["accounts"] as? [[String: Any]],
+               let first = list.first(where: { ($0["lastLogin"] as? Bool) == true }) ?? list.first {
+                return first
+            }
+        }
+        if let accountURL = URL(string: "\(session.endpoint)/v2\(session.prefixPath)/account") {
+            var request = URLRequest(url: accountURL)
+            request.httpMethod = "GET"
+            request.timeoutInterval = 20
+            applyAuthenticatedAccountHeaders(&request, accessToken: accessToken, domain: domain, version: session.version, anonymousUser: false)
+            if let (data, response) = try? syncRequest(request, timeout: 20),
+               (200..<300).contains(response.statusCode),
+               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let account = root["data"] as? [String: Any] {
+                return account
+            }
+        }
+        throw WorkBuddyError.message("获取 WorkBuddy 账号信息失败")
+    }
+
+    private func loadAuthProductConfig() -> (endpoint: String, prefixPath: String, platform: String, version: String) {
+        let product = (try? JSONSerialization.jsonObject(with: Data(contentsOf: workBuddyProductURL))) as? [String: Any] ?? [:]
+        let endpoint = (text(product["endpoint"]) ?? "https://www.workbuddy.cn")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let version = text(product["genieVersion"]) ?? "5.11.3"
+        let auth = product["authentication"] as? [String: Any]
+        let attrs = auth?["attributes"] as? [String: Any]
+        let prefixPath = text(attrs?["prefixPath"]) ?? "/plugin"
+        let platform = text(attrs?["platform"]) ?? "workbuddy"
+        return (endpoint, prefixPath, platform, version)
+    }
+
+    private func applyAnonymousAuthHeaders(_ request: inout URLRequest, version: String) {
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("WorkBuddy/\(version)", forHTTPHeaderField: "User-Agent")
+        request.setValue("true", forHTTPHeaderField: "X-No-Authorization")
+        request.setValue("true", forHTTPHeaderField: "X-No-User-Id")
+        request.setValue("true", forHTTPHeaderField: "X-No-Enterprise-Id")
+        request.setValue("true", forHTTPHeaderField: "X-No-Department-Info")
+    }
+
+    private func applyAuthenticatedAccountHeaders(_ request: inout URLRequest, accessToken: String,
+                                                  domain: String?, version: String, anonymousUser: Bool) {
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("WorkBuddy/\(version)", forHTTPHeaderField: "User-Agent")
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        if let domain { request.setValue(domain, forHTTPHeaderField: "X-Domain") }
+        if anonymousUser {
+            request.setValue("true", forHTTPHeaderField: "X-No-User-Id")
+            request.setValue("true", forHTTPHeaderField: "X-No-Enterprise-Id")
+            request.setValue("true", forHTTPHeaderField: "X-No-Department-Info")
+        }
+    }
+
     private func accountContext(_ accountID: String?) throws -> WorkBuddyAccountContext {
         let contexts = try accounts.contexts(for: nil)
         guard let accountID else { return contexts[0] }

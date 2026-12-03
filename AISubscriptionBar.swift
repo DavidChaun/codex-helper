@@ -1215,6 +1215,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     var workBuddyModels: [WorkBuddyModel] = []
     var workBuddyError: String?
     var workBuddyBusy = false
+    var workBuddyLoggingIn = false
+    var workBuddyLoginCancelled = false
     var t3CodeBusy = false
     private var lastWorkBuddyBackgroundRefresh: Date?
     private let workBuddyBackgroundInterval: TimeInterval = 300
@@ -2282,9 +2284,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             accountsMenu.addItem(item)
         }
         if !accountSummaries.isEmpty { accountsMenu.addItem(.separator()) }
-        let importAccount = NSMenuItem(title: "保存当前 WorkBuddy 登录账号", action: #selector(importCurrentWorkBuddyAccount), keyEquivalent: "")
-        importAccount.target = self
-        accountsMenu.addItem(importAccount)
+        let browserLogin = NSMenuItem(title: workBuddyLoggingIn ? "正在等待浏览器登录…（点击取消）" : "浏览器登录 WorkBuddy 账号…",
+                                      action: #selector(loginWorkBuddyInBrowser), keyEquivalent: "")
+        browserLogin.target = self
+        accountsMenu.addItem(browserLogin)
         accountsItem.submenu = accountsMenu
         menu.addItem(accountsItem)
         let modelsItem = NSMenuItem(title: "模型列表（\(workBuddyModels.count)）", action: nil, keyEquivalent: "")
@@ -2626,22 +2629,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         alert.runModal()
     }
 
-    @objc func importCurrentWorkBuddyAccount() {
-        let result = Result { try workBuddyAccounts.importCurrentAccount() }
-        let alert = NSAlert()
-        switch result {
-        case .success(let account):
-            alert.messageText = "WorkBuddy 账号已保存"
-            alert.informativeText = account.name
-            refreshWorkBuddy()
-        case .failure(let error):
-            alert.alertStyle = .warning
-            alert.messageText = "保存账号失败"
-            alert.informativeText = error.localizedDescription
+    @objc func loginWorkBuddyInBrowser() {
+        if workBuddyLoggingIn {
+            workBuddyLoginCancelled = true
+            workBuddyLoggingIn = false
+            render()
+            return
         }
-        alert.runModal()
+        workBuddyLoggingIn = true
+        workBuddyLoginCancelled = false
         render()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let result = Result { () -> WorkBuddyAccountSummary in
+                let session = try self.workBuddyClient.startBrowserLogin()
+                DispatchQueue.main.async {
+                    NSWorkspace.shared.open(session.authURL)
+                }
+                return try self.workBuddyClient.completeBrowserLogin(session) {
+                    self.workBuddyLoginCancelled
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let wasCancelled = self.workBuddyLoginCancelled
+                self.workBuddyLoggingIn = false
+                self.workBuddyLoginCancelled = false
+                self.render()
+                guard !wasCancelled else { return }
+                let alert = NSAlert()
+                switch result {
+                case .success(let account):
+                    alert.messageText = "WorkBuddy 账号已保存"
+                    alert.informativeText = account.name
+                    self.refreshWorkBuddy(autoClaim: true)
+                case .failure(let error):
+                    alert.alertStyle = .warning
+                    alert.messageText = "WorkBuddy 浏览器登录失败"
+                    alert.informativeText = error.localizedDescription
+                }
+                NSApp.activate(ignoringOtherApps: true)
+                alert.runModal()
+            }
+        }
     }
+
 
     @objc func selectWorkBuddyAccount(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
