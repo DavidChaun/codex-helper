@@ -3,6 +3,22 @@
     <channel>
         <title>AI Subscription Bar</title>
         <item>
+            <title>1.14.4</title>
+            <pubDate>Thu, 03 Dec 2026 09:42:16 +0800</pubDate>
+            <link>https://github.com/DavidChaun/ai-subscription-bar/releases/tag/v1.14.4</link>
+            <sparkle:version>86</sparkle:version>
+            <sparkle:shortVersionString>1.14.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[# AI Subscription Bar 1.14.4
+
+- **非当前标签订阅固定 10 分钟静默刷新**：对设置中已勾选但未在当前状态栏展示的订阅（Codex / Gemini / Antigravity / Colab）新增固定 10 分钟后台定时器静默刷新，后台更新不重绘当前状态栏与下拉菜单；未勾选的订阅不触发刷新。
+
+支持 Apple Silicon（M 系列）Mac，macOS 15 或以上。若更新后遇到系统权限异常，可在终端运行 `tccutil reset All local.aisubscriptionbar` 后重新授权。
+]]></description>
+            <enclosure url="https://github.com/DavidChaun/ai-subscription-bar/releases/download/v1.14.4/AI-Subscription-Bar-1.14.4.zip" length="3060163" type="application/octet-stream" sparkle:edSignature="G5UfyNo+ZhNREXwYQOJIRrOB8iOuESA3fErdDJAoka+na3MS2LeRBiq7eAKqtrI/0SdpxESEVviaw7XS51W0AQ=="/>
+        </item>
+        <item>
             <title>1.14.3</title>
             <pubDate>Wed, 02 Dec 2026 10:27:13 +0800</pubDate>
             <link>https://github.com/DavidChaun/ai-subscription-bar/releases/tag/v1.14.3</link>
