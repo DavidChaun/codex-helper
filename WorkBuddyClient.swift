@@ -135,19 +135,62 @@ struct WorkBuddyModel {
     let images: Bool
     let reasoning: Bool
 
-    init?(_ value: [String: Any]) {
-        guard let id = value["id"] as? String, !id.isEmpty else { return nil }
-        let tags = value["tags"] as? [String] ?? []
+    init(id: String, name: String, type: String, credits: String?, maxInput: Int?, maxOutput: Int?,
+         tools: Bool, images: Bool, reasoning: Bool) {
         self.id = id
-        name = value["name"] as? String ?? id
+        self.name = name
+        self.type = type
+        self.credits = credits
+        self.maxInput = maxInput
+        self.maxOutput = maxOutput
+        self.tools = tools
+        self.images = images
+        self.reasoning = reasoning
+    }
+
+    init?(_ value: [String: Any]) {
+        if let enabled = value["enabled"] as? Bool, !enabled { return nil }
+        guard let rawID = (value["id"] as? String) ?? (value["modelId"] as? String) ?? (value["model"] as? String),
+              !rawID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let tags = value["tags"] as? [String] ?? []
+        id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawName = (value["name"] as? String) ?? (value["displayName"] as? String)
+        name = (rawName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? rawName! : id
         type = tags.contains(where: { $0.contains("image") }) ? "image" :
             (tags.contains(where: { $0.contains("video") }) ? "video" : "chat")
-        credits = value["credits"] as? String
-        maxInput = (value["maxInputTokens"] as? NSNumber)?.intValue
+        if let str = (value["credits"] as? String) ?? (value["credit"] as? String) ?? (value["creditRate"] as? String),
+           !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            credits = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if let num = (value["credits"] as? NSNumber) ?? (value["credit"] as? NSNumber) ?? (value["creditRate"] as? NSNumber) ?? (value["multiplier"] as? NSNumber) {
+            credits = "x" + num.doubleValue.formatted(.number.precision(.fractionLength(0...2)))
+        } else {
+            credits = nil
+        }
+        let contextWindow = value["contextWindow"] as? [String: Any]
+        let supportedLengths = (contextWindow?["supportedLengths"] as? [NSNumber])?.map(\.intValue).filter { $0 > 0 }
+        maxInput = supportedLengths?.max()
+            ?? (value["maxInputTokens"] as? NSNumber)?.intValue
+            ?? (value["max_input_tokens"] as? NSNumber)?.intValue
+            ?? (contextWindow?["defaultLength"] as? NSNumber)?.intValue
         maxOutput = (value["maxOutputTokens"] as? NSNumber)?.intValue
-        tools = value["supportsToolCall"] as? Bool ?? false
-        images = value["supportsImages"] as? Bool ?? false
-        reasoning = value["supportsReasoning"] as? Bool ?? false
+            ?? (value["max_output_tokens"] as? NSNumber)?.intValue
+        tools = (value["supportsToolCall"] as? Bool) ?? (value["supports_tool_call"] as? Bool) ?? false
+        images = (value["supportsImages"] as? Bool) ?? (value["supports_images"] as? Bool) ?? false
+        reasoning = (value["supportsReasoning"] as? Bool) ?? (value["supports_reasoning"] as? Bool) ?? false
+    }
+
+    func merging(fallback: WorkBuddyModel) -> WorkBuddyModel {
+        WorkBuddyModel(
+            id: id,
+            name: name == id ? fallback.name : name,
+            type: type == "chat" && fallback.type != "chat" ? fallback.type : type,
+            credits: (credits?.isEmpty == false) ? credits : fallback.credits,
+            maxInput: maxInput ?? fallback.maxInput,
+            maxOutput: maxOutput ?? fallback.maxOutput,
+            tools: tools || fallback.tools,
+            images: images || fallback.images,
+            reasoning: reasoning || fallback.reasoning
+        )
     }
 
     var json: [String: Any] {
@@ -220,6 +263,17 @@ private func syncRequest(_ request: URLRequest, timeout: TimeInterval = 300) thr
 
 final class WorkBuddyClient {
     private let accounts: WorkBuddyAccountPool
+    private let modelsCacheLock = NSLock()
+    private var cachedRemoteModels: [WorkBuddyModel] = []
+    private var cachedRemoteModelsAt: Date?
+    private var _lastModelsSource: String = "未拉取"
+    private let remoteModelsTTL: TimeInterval = 300
+
+    var lastModelsSource: String {
+        modelsCacheLock.lock()
+        defer { modelsCacheLock.unlock() }
+        return _lastModelsSource
+    }
 
     init(accounts: WorkBuddyAccountPool) {
         self.accounts = accounts
@@ -250,30 +304,142 @@ final class WorkBuddyClient {
         }
     }
 
-    func models() throws -> [WorkBuddyModel] {
-        let manager = FileManager.default
-        let current = manager.homeDirectoryForCurrentUser.appendingPathComponent(".workbuddy/cache/acc-product-config-v3.json")
-        if let data = try? Data(contentsOf: current),
-           let value = try? JSONSerialization.jsonObject(with: data),
-           let models = Self.cachedModels(value) { return models }
-        let cache = manager.homeDirectoryForCurrentUser.appendingPathComponent(".workbuddy/local_storage")
-        let files = (try? manager.contentsOfDirectory(at: cache, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        for file in files.filter({ ($0.lastPathComponent.hasPrefix("entry_") || $0.lastPathComponent.hasPrefix("wb_entry_")) && $0.pathExtension == "info" })
-            .sorted(by: { ($0.contentModificationDate ?? .distantPast) > ($1.contentModificationDate ?? .distantPast) }) {
-            guard let value = try? JSONSerialization.jsonObject(with: Data(contentsOf: file), options: [.fragmentsAllowed]) else { continue }
-            if let models = Self.cachedModels(value) { return models }
+    func models(forceRefresh: Bool = false) throws -> [WorkBuddyModel] {
+        if !forceRefresh {
+            modelsCacheLock.lock()
+            let fresh = cachedRemoteModelsAt.map { Date().timeIntervalSince($0) < remoteModelsTTL } ?? false
+            let cached = cachedRemoteModels
+            modelsCacheLock.unlock()
+            if fresh, !cached.isEmpty { return cached }
         }
-        guard let root = try JSONSerialization.jsonObject(with: Data(contentsOf: workBuddyProductURL)) as? [String: Any],
-              let models = root["models"] as? [[String: Any]] else {
-            throw WorkBuddyError.message("WorkBuddy model catalog not found")
+        do {
+            let fetched = try fetchRemoteModels()
+            modelsCacheLock.lock()
+            cachedRemoteModels = fetched.models
+            cachedRemoteModelsAt = Date()
+            _lastModelsSource = fetched.source
+            modelsCacheLock.unlock()
+            return fetched.models
+        } catch {
+            if !forceRefresh {
+                modelsCacheLock.lock()
+                let staleRemote = cachedRemoteModels
+                modelsCacheLock.unlock()
+                if !staleRemote.isEmpty { return staleRemote }
+            }
+            throw error
         }
-        return models.compactMap(WorkBuddyModel.init)
     }
 
-    private static func cachedModels(_ value: Any) -> [WorkBuddyModel]? {
-        if let root = value as? [String: Any], let models = root["models"] as? [[String: Any]], !models.isEmpty {
-            let parsed = models.compactMap(WorkBuddyModel.init)
-            if !parsed.isEmpty { return parsed }
+    private func fetchRemoteModels() throws -> (models: [WorkBuddyModel], source: String) {
+        let context = try accountContext(nil)
+        var scoped: [WorkBuddyModel] = []
+        var scopedError: Error?
+        do { scoped = try fetchCatalogModels(route: "/console/enterprises/personal/models", context: context) }
+        catch { scopedError = error }
+
+        var config: [WorkBuddyModel] = []
+        var configError: Error?
+        do { config = try fetchCatalogModels(route: "/v3/config", context: context) }
+        catch { configError = error }
+
+        let merged = Self.mergeCatalogModels(scoped: scoped, config: config)
+        guard !merged.isEmpty else {
+            let details = [
+                scopedError.map { "scoped: \($0.localizedDescription)" },
+                configError.map { "v3/config: \($0.localizedDescription)" }
+            ].compactMap { $0 }.joined(separator: "；")
+            throw WorkBuddyError.message("未从 WorkBuddy 在线接口获取到模型列表" + (details.isEmpty ? "" : "（\(details)）"))
+        }
+        let source: String
+        if !scoped.isEmpty && !config.isEmpty { source = "在线接口（scoped + v3/config）" }
+        else if !scoped.isEmpty { source = "在线接口（scoped）" }
+        else { source = "在线接口（v3/config）" }
+        return (merged, source)
+    }
+
+    private func fetchCatalogModels(route: String, context: WorkBuddyAccountContext,
+                                    retryAfterRefresh: Bool = true) throws -> [WorkBuddyModel] {
+        let request = try makeCatalogRequest(context: context, route: route)
+        let (data, response) = try syncRequest(request, timeout: 15)
+        if response.statusCode == 401, retryAfterRefresh {
+            return try fetchCatalogModels(route: route, context: refresh(context), retryAfterRefresh: false)
+        }
+        guard (200..<300).contains(response.statusCode) else {
+            throw WorkBuddyError.message("HTTP \(response.statusCode)")
+        }
+        guard let value = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
+              let parsed = Self.cachedModels(value), !parsed.isEmpty else {
+            throw WorkBuddyError.message("返回数据未包含可解析的模型列表")
+        }
+        return parsed
+    }
+
+    private func makeCatalogRequest(context: WorkBuddyAccountContext, route: String) throws -> URLRequest {
+        let product = (try? JSONSerialization.jsonObject(with: Data(contentsOf: workBuddyProductURL))) as? [String: Any] ?? [:]
+        let endpoint = (text(product["endpoint"]) ?? "https://copilot.tencent.com")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: endpoint + route) else { throw WorkBuddyError.message("WorkBuddy 地址无效") }
+        let version = text(product["genieVersion"]) ?? "5.11.3"
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 15
+        [
+            "Authorization": "Bearer \(context.accessToken)",
+            "X-User-Id": context.userID,
+            "Accept": "application/json",
+            "User-Agent": "WorkBuddy/\(version) WorkBuddy/\(version) CLI/\(codeBuddyCLIVersion)",
+            "X-Product": "SaaS",
+            "X-Product-Code": "workbuddy",
+            "X-IDE-Type": "WorkBuddy",
+            "X-IDE-Name": "WorkBuddy",
+            "X-IDE-Version": version
+        ].forEach { request.setValue($0.value, forHTTPHeaderField: $0.key) }
+        if let domain = context.domain { request.setValue(domain, forHTTPHeaderField: "X-Domain") }
+        else { request.setValue("1", forHTTPHeaderField: "X-No-Department-Info") }
+        if let enterprise = context.enterpriseID {
+            request.setValue(enterprise, forHTTPHeaderField: "X-Enterprise-Id")
+            request.setValue(enterprise, forHTTPHeaderField: "X-Tenant-Id")
+        } else { request.setValue("1", forHTTPHeaderField: "X-No-Enterprise-Id") }
+        return request
+    }
+
+    fileprivate static func mergeCatalogModels(scoped: [WorkBuddyModel], config: [WorkBuddyModel]) -> [WorkBuddyModel] {
+        guard !scoped.isEmpty else { return config }
+        let byID = Dictionary(config.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return scoped.map { model in
+            byID[model.id].map { model.merging(fallback: $0) } ?? model
+        }
+    }
+
+    fileprivate static func cachedModels(_ value: Any) -> [WorkBuddyModel]? {
+        if let root = value as? [String: Any] {
+            if let models = root["models"] as? [[String: Any]], !models.isEmpty {
+                let parsed = models.compactMap(WorkBuddyModel.init)
+                if !parsed.isEmpty { return parsed }
+            }
+            if let dataList = root["data"] as? [[String: Any]], !dataList.isEmpty {
+                let parsed = dataList.compactMap(WorkBuddyModel.init)
+                if !parsed.isEmpty { return parsed }
+            }
+            if let data = root["data"] as? [String: Any] {
+                if let models = (data["models"] as? [[String: Any]]) ?? (data["list"] as? [[String: Any]]), !models.isEmpty {
+                    let parsed = models.compactMap(WorkBuddyModel.init)
+                    if !parsed.isEmpty { return parsed }
+                }
+            }
+        }
+        if let list = value as? [[String: Any]], !list.isEmpty {
+            let direct = list.compactMap(WorkBuddyModel.init)
+            if !direct.isEmpty { return direct }
+            for entry in list {
+                if let data = entry["data"] as? [String: Any],
+                   let models = (data["models"] as? [[String: Any]]) ?? (data["list"] as? [[String: Any]]),
+                   !models.isEmpty {
+                    let parsed = models.compactMap(WorkBuddyModel.init)
+                    if !parsed.isEmpty { return parsed }
+                }
+            }
         }
         if let text = value as? String,
            let compressed = Data(base64Encoded: text),
@@ -281,11 +447,6 @@ final class WorkBuddyClient {
            let root = try? JSONSerialization.jsonObject(with: decoded) as? [String: Any],
            let models = root["models"] as? [[String: Any]], !models.isEmpty {
             return models.compactMap(WorkBuddyModel.init)
-        }
-        for entry in (value as? [[String: Any]]) ?? ((value as? [String: Any]).map { [$0] } ?? []) {
-            if let data = entry["data"] as? [String: Any], let models = data["models"] as? [[String: Any]], !models.isEmpty {
-                return models.compactMap(WorkBuddyModel.init)
-            }
         }
         return nil
     }
@@ -862,13 +1023,18 @@ final class WorkBuddyClient {
         let currentModels = cachedModels(["models": [["id": "step-5-preview", "name": "Step-5-Preview", "credits": "x0.00"]]])
         precondition(currentModels?.first?.id == "step-5-preview")
         precondition(currentModels?.first?.credits == "x0.00")
+        let scopedPayload = cachedModels(["data": [["id": "minimax-m4", "name": "MiniMax M4", "credits": "x0.5", "contextWindow": ["defaultLength": 128000, "supportedLengths": [128000, 256000]]]]])!
+        precondition(scopedPayload.count == 1 && scopedPayload[0].id == "minimax-m4" && scopedPayload[0].maxInput == 256000)
+        let configPayload = cachedModels(["models": [
+            ["id": "minimax-m4", "name": "MiniMax M4", "maxOutputTokens": 32000, "supportsReasoning": true, "supportsToolCall": true],
+            ["id": "retired-model", "name": "Retired"]
+        ]])!
+        let mergedCatalog = mergeCatalogModels(scoped: scopedPayload, config: configPayload)
+        precondition(mergedCatalog.map(\.id) == ["minimax-m4"])
+        precondition(mergedCatalog[0].maxOutput == 32000 && mergedCatalog[0].reasoning && mergedCatalog[0].tools && mergedCatalog[0].credits == "x0.5")
         precondition(cachedModels(["models": []]) == nil)
         precondition(cachedModels(["models": [["name": "invalid"]]]) == nil)
     }
 }
 
-private extension URL {
-    var contentModificationDate: Date? {
-        try? resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-    }
-}
+

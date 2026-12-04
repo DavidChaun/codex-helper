@@ -1557,7 +1557,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             }
         case .colab: break
         case .workBuddy:
-            if workBuddyEnabled { refreshWorkBuddy(autoClaim: true) }
+            if workBuddyEnabled { refreshWorkBuddy(autoClaim: true, forceRefreshModels: true) }
         }
     }
 
@@ -2524,9 +2524,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         }
     }
 
-    @objc func refreshWorkBuddyNow() { refreshWorkBuddy() }
+    @objc func refreshWorkBuddyNow() { refreshWorkBuddy(forceRefreshModels: true) }
 
-    func refreshWorkBuddy(autoClaim: Bool = false) {
+    func refreshWorkBuddy(autoClaim: Bool = false, forceRefreshModels: Bool = false) {
         guard workBuddyEnabled, !workBuddyBusy else { return }
         guard workBuddyCLIInstalled else {
             workBuddyError = "未检测到 WorkBuddy CLI，请安装并登录"
@@ -2538,7 +2538,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         render()
         let shouldAutoClaim = autoClaim && autoCheckin
         DispatchQueue.global(qos: .utility).async {
-            let models = (try? self.workBuddyClient.models()) ?? []
+            let models = try? self.workBuddyClient.models(forceRefresh: forceRefreshModels)
             let result = Result { () -> WorkBuddyAccountState in
                 if self.workBuddyAccounts.summaries.isEmpty { _ = try self.workBuddyAccounts.importCurrentAccount() }
                 let summaries = self.workBuddyAccounts.summaries
@@ -2568,7 +2568,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             }
             DispatchQueue.main.async {
                 self.workBuddyBusy = false
-                self.workBuddyModels = models
+                if let models { self.workBuddyModels = models }
                 switch result {
                 case .success(let state):
                     self.workBuddyState = state
@@ -2640,7 +2640,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         do {
             guard workBuddyRouteAvailable else { throw WorkBuddyError.message("请先安装并登录 WorkBuddy") }
             try workBuddyProxy.setWorkBuddyRunning(true)
-            models = (try? workBuddyClient.models()) ?? workBuddyModels
+            models = (try? workBuddyClient.models(forceRefresh: true)) ?? workBuddyModels
             guard !models.isEmpty else { throw WorkBuddyError.message("未读到 WorkBuddy 模型列表，请刷新后重试") }
         } catch {
             if !proxyWasEnabled { try? workBuddyProxy.setWorkBuddyRunning(false) }
@@ -3282,7 +3282,13 @@ if CommandLine.arguments.contains("--self-test") {
     let accounts = WorkBuddyAccountPool()
     let client = WorkBuddyClient(accounts: accounts)
     let state = try client.snapshot()
-    print("\(state.balanceText)；\(state.checkedIn ? "今日已签到" : "今日待签到")；模型 \(try client.models().count) 个；账号 \(accounts.summaries.count) 个")
+    let models = try client.models(forceRefresh: true)
+    print("\(state.balanceText)；\(state.checkedIn ? "今日已签到" : "今日待签到")；模型 \(models.count) 个（\(client.lastModelsSource)）；账号 \(accounts.summaries.count) 个")
+    for model in models {
+        let rate = model.credits ?? "-"
+        let ctx = model.maxInput.map { " · ctx \($0)" } ?? ""
+        print("  - \(model.id) | \(model.name) | \(model.type) | \(rate)\(ctx)")
+    }
     } else if CommandLine.arguments.contains("--serve-proxy") {
         let accounts = WorkBuddyAccountPool()
         let client = WorkBuddyClient(accounts: accounts)
