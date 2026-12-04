@@ -8,7 +8,7 @@ struct UICheck {
         app.setActivationPolicy(.accessory)
         let delegate = AppDelegate()
         let defaults = UserDefaults(suiteName: "local.aisubscriptionbar.ui-check")!
-        defaults.setVolatileDomain(["workBuddyEnabled": false, "openCodexEnabled": false,
+        defaults.setVolatileDomain(["workBuddyEnabled": false,
                                    "usageCloudEnabled": false],
                                   forName: UserDefaults.argumentDomain)
         delegate.featureDefaults = defaults
@@ -16,7 +16,7 @@ struct UICheck {
         delegate.showTokenDateRange()
         let settings = delegate.settingsWindow!
         precondition([delegate.workBuddyEnabledButton,
-                      delegate.openCodexEnabledButton, delegate.usageCloudEnabledButton].allSatisfy {
+                      delegate.usageCloudEnabledButton].allSatisfy {
             $0?.state == .off && $0?.action == #selector(AppDelegate.settingsChanged)
         })
         delegate.settingsSaveButton?.isEnabled = false
@@ -125,7 +125,8 @@ struct UICheck {
                                   ("low", quotaRow(Window(usedPercent: 96, windowDurationMins: 300, resetsAt: nil), stale: false)),
                                   ("stale", quotaRow(Window(usedPercent: 0, windowDurationMins: 300, resetsAt: nil), stale: true)),
                                   ("switcher", providerSwitcherView(selected: .antigravity, providers: [.codex, .gemini, .antigravity], target: delegate, action: #selector(AppDelegate.selectProviderSegment(_:)))),
-                                  ("switcher-5", providerSwitcherView(selected: .colab, providers: [.codex, .gemini, .antigravity, .colab, .workBuddy], target: delegate, action: #selector(AppDelegate.selectProviderSegment(_:)))),
+                                  ("switcher-4", providerSwitcherView(selected: .workBuddy, providers: [.codex, .gemini, .antigravity, .workBuddy], target: delegate, action: #selector(AppDelegate.selectProviderSegment(_:)))),
+                                  ("claude-rings", claudeRingQuotaRow([Window(usedPercent: 20, windowDurationMins: 300, resetsAt: 1793659200), Window(usedPercent: 95, windowDurationMins: 10080, resetsAt: 1793659200)], stale: false)),
                                   ("colab", colabQuotaRow(ColabQuota(currentBalance: 84.5, consumptionRateHourly: 1.96, activeAssignments: 1, subscriptionTier: "AI Pro", baselineUnits: 100, sourceLabel: "Colab"), stale: false))] {
                 view.appearance = app.appearance
                 view.layoutSubtreeIfNeeded()
@@ -234,24 +235,18 @@ struct UICheck {
         delegate.setAntigravityUsageForUICheck(CodexTokenUsageSnapshot(periods: [agyPeriod], updated: now, timeZone: "Asia/Shanghai", unreadableFiles: 0, skippedEvents: 0))
         delegate.selectProvider(.antigravity)
         precondition(delegate.status.button?.attributedTitle.string == "5h: 90%\n1w: 80%",
-                     "Switching to Antigravity must default to Gemini Models in status bar")
-        precondition(delegate.status.menu!.items.contains { $0.title == "Show Gemini in Bar" && $0.state == .off && ($0.attributedTitle?.string.hasSuffix("✓") == true) })
-        precondition(delegate.status.menu!.items.contains { $0.title == "Show Claude and GPT in Bar" && $0.state == .off && ($0.attributedTitle?.string.hasSuffix("✓") == false) })
+                     "Switching to Antigravity must always show Gemini Models in status bar")
+        precondition(!delegate.status.menu!.items.contains { $0.title == "Show Gemini in Bar" || $0.title == "Show Claude and GPT in Bar" })
         precondition(delegate.status.menu!.items.contains { $0.title == "额度面板…" })
-        let otherBarItem = delegate.status.menu!.items.first { $0.title == "Show Claude and GPT in Bar" }!
-        delegate.selectAntigravityStatusBarGroup(otherBarItem)
-        precondition(delegate.status.button?.attributedTitle.string == "5h: 45%\n1w: 60%",
-                     "Selecting Show Claude and GPT in Bar must show Claude & GPT windows in status bar")
         precondition(delegate.status.menu!.items.contains { $0.title == "费用估算 · USD" })
         precondition(delegate.status.menu!.items.contains { $0.title.hasPrefix("今日 · $0.33") })
         precondition(!delegate.status.menu!.items.contains { $0.title.contains("刷新 Antigravity") })
-        precondition(!delegate.status.menu!.items.contains { $0.title.contains("Colab") })
-        delegate.selectProvider(.colab)
-        precondition(delegate.status.button?.attributedTitle.string == "CU\n84.5",
-                     "Switching to Colab must show compute units in status bar")
-        precondition(delegate.status.button?.image === providerStatusBarIcon(for: .gemini) || delegate.status.button?.image?.isTemplate == true)
-        precondition(delegate.status.button?.imagePosition == .imageLeft)
-        precondition(!delegate.status.menu!.items.contains { $0.title.contains("刷新 Colab") })
+        precondition(delegate.status.menu!.items.contains { item in
+            item.view?.subviews.compactMap({ $0 as? NSTextField }).contains(where: { $0.stringValue == "Google Colab" }) == true
+        }, "Colab must be integrated inside Antigravity menu")
+        precondition(delegate.status.menu!.items.contains { item in
+            item.view?.subviews.compactMap({ $0 as? NSTextField }).contains(where: { $0.stringValue == "Claude" }) == true
+        }, "Claude must render as a compact ring card inside Antigravity menu")
         delegate.selectProvider(.codex)
         precondition(delegate.status.button?.attributedTitle.string == "1w\n94%",
                      "Switching back to Codex must restore Codex status bar quota")

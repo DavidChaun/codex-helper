@@ -973,6 +973,76 @@ func quotaRow(_ window: Window, stale: Bool) -> NSView {
     return view
 }
 
+private final class CircularProgressRing: NSView {
+    private let progress: Double
+    private let stale: Bool
+    override var isOpaque: Bool { false }
+
+    init(frame: NSRect, progress: Double, stale: Bool) {
+        self.progress = max(0, min(100, progress))
+        self.stale = stale
+        super.init(frame: frame)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let dark = isDarkAppearance(effectiveAppearance)
+        let lineWidth: CGFloat = 4.2
+        let radius = min(bounds.width, bounds.height) / 2 - lineWidth / 2 - 0.5
+        let center = NSPoint(x: bounds.midX, y: bounds.midY)
+
+        let track = NSBezierPath()
+        track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360, clockwise: false)
+        track.lineWidth = lineWidth
+        (dark ? NSColor.white.withAlphaComponent(0.12) : NSColor.black.withAlphaComponent(0.08)).setStroke()
+        track.stroke()
+
+        guard progress > 0 else { return }
+        let sweep = CGFloat(progress / 100.0) * 360.0
+        let arc = NSBezierPath()
+        arc.appendArc(withCenter: center, radius: radius, startAngle: 90, endAngle: 90 - sweep, clockwise: true)
+        arc.lineWidth = lineWidth
+        arc.lineCapStyle = .round
+        quotaConsumptionColor(remaining: progress, stale: stale).setStroke()
+        arc.stroke()
+    }
+}
+
+func claudeRingQuotaRow(_ windows: [Window], stale: Bool) -> NSView {
+    let view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 92))
+    let card = CardSurface(frame: NSRect(x: 12, y: 4, width: 296, height: 84), cornerRadius: 14)
+    view.addSubview(card)
+    let title = centeredLabel("Claude", frame: NSRect(x: 24, y: 66, width: 150, height: 16), size: 11.5, weight: .semibold, color: .secondaryLabelColor)
+    view.addSubview(title)
+    if stale {
+        let staleLabel = centeredLabel("上次结果", frame: NSRect(x: 196, y: 66, width: 100, height: 16), size: 10, color: .secondaryLabelColor)
+        staleLabel.alignment = .right
+        view.addSubview(staleLabel)
+    }
+    let formatter = DateFormatter()
+    formatter.dateFormat = "M/d HH:mm"
+    for (index, window) in windows.prefix(2).enumerated() {
+        let originX: CGFloat = index == 0 ? 24 : 164
+        let ring = CircularProgressRing(frame: NSRect(x: originX, y: 14, width: 42, height: 42), progress: Double(window.remaining), stale: stale)
+        ring.setAccessibilityLabel("Claude \(window.label)额度剩余 \(window.remaining)%")
+        let pct = centeredLabel("\(window.remaining)%", frame: NSRect(x: originX, y: 14, width: 42, height: 42), size: 10.5, weight: .bold)
+        pct.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .bold)
+        pct.alignment = .center
+        pct.textColor = stale ? .secondaryLabelColor : (window.remaining <= 15 ? quotaConsumptionColor(remaining: Double(window.remaining), stale: false) : .labelColor)
+        let labelTitle = centeredLabel("\(window.label)额度", frame: NSRect(x: originX + 48, y: 36, width: 84, height: 16), size: 11.5, weight: .semibold)
+        let resetText: String
+        if let timestamp = window.resetsAt {
+            resetText = "\(formatter.string(from: Date(timeIntervalSince1970: timestamp))) 重置"
+        } else {
+            resetText = "暂无重置时间"
+        }
+        let resetLabel = centeredLabel(resetText, frame: NSRect(x: originX + 48, y: 18, width: 84, height: 14), size: 10, color: .secondaryLabelColor)
+        [ring, pct, labelTitle, resetLabel].forEach { view.addSubview($0) }
+    }
+    return view
+}
+
 func providerSwitcherView(selected: QuotaProvider, providers: [QuotaProvider], target: AnyObject, action: Selector) -> NSView {
     let view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 40))
     let selectedIndex = providers.firstIndex(of: selected) ?? 0
@@ -1247,16 +1317,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         if codexEnabled { list.append(.codex) }
         if geminiEnabled { list.append(.gemini) }
         if antigravityEnabled { list.append(.antigravity) }
-        if colabEnabled { list.append(.colab) }
         if workBuddyEnabled { list.append(.workBuddy) }
         return list.isEmpty ? [.codex] : list
     }
     var activeProvider: QuotaProvider {
         get {
             let available = availableProviders
-            if let saved = QuotaProvider(rawValue: featureDefaults.string(forKey: QuotaProvider.defaultsKey) ?? ""),
-               available.contains(saved) {
-                return saved
+            if let saved = QuotaProvider(rawValue: featureDefaults.string(forKey: QuotaProvider.defaultsKey) ?? "") {
+                if saved == .colab, available.contains(.antigravity) { return .antigravity }
+                if available.contains(saved) { return saved }
             }
             return available.first ?? .codex
         }
@@ -1275,10 +1344,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     var usageCloudEnabled: Bool { featureDefaults.bool(forKey: "usageCloudEnabled") }
     private var usageDevice: String? { featureDefaults.string(forKey: "usageDevice") }
     private var antigravityUsageDevice: String? { featureDefaults.string(forKey: "antigravityUsageDevice") }
-    var antigravityStatusBarGroup: AntigravityStatusBarGroup {
-        get { AntigravityStatusBarGroup(rawValue: featureDefaults.string(forKey: AntigravityStatusBarGroup.defaultsKey) ?? "") ?? .gemini }
-        set { featureDefaults.set(newValue.rawValue, forKey: AntigravityStatusBarGroup.defaultsKey) }
-    }
     var workBuddyRouteAvailable: Bool { workBuddyEnabled && workBuddyCLIInstalled }
     var autoCheckin: Bool {
         UserDefaults.standard.bool(forKey: "workBuddyAutoCheckin")
@@ -1427,9 +1492,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             switch provider {
             case .codex: refresh()
             case .gemini: refreshGemini()
-            case .antigravity: refreshAntigravity()
-            case .colab: refreshColab()
-            case .workBuddy: break
+            case .antigravity:
+                refreshAntigravity()
+                if colabEnabled {
+                    let shouldRefreshColab = lastProviderRefresh[.colab].map { now.timeIntervalSince($0) >= inactiveBackgroundInterval } ?? true
+                    if shouldRefreshColab { refreshColab() }
+                }
+            case .colab, .workBuddy: break
             }
         }
     }
@@ -1448,7 +1517,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         switch activeProvider {
         case .codex: return quota == nil
         case .gemini: return geminiQuota == nil
-        case .antigravity: return antigravityQuota == nil
+        case .antigravity: return antigravityQuota == nil || (colabEnabled && colabQuota == nil && colabError == nil)
         case .colab: return colabQuota == nil
         case .workBuddy: return workBuddyState == nil
         }
@@ -1458,8 +1527,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         switch activeProvider {
         case .codex: if codexEnabled { refresh() }
         case .gemini: if geminiEnabled { refreshGemini() }
-        case .antigravity: if antigravityEnabled { refreshAntigravity() }
-        case .colab: if colabEnabled { refreshColab() }
+        case .antigravity:
+            if antigravityEnabled {
+                refreshAntigravity()
+                if colabEnabled, colabQuota == nil || isExtendedQuotaStale(colabUpdated) { refreshColab() }
+            }
+        case .colab: break
         case .workBuddy: if workBuddyEnabled { refreshWorkBuddy(autoClaim: true) }
         }
         if activeProvider != .workBuddy, workBuddyEnabled {
@@ -1478,9 +1551,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         case .gemini:
             if geminiEnabled { refreshGemini() }
         case .antigravity:
-            if antigravityEnabled { refreshAntigravity() }
-        case .colab:
-            if colabEnabled { refreshColab() }
+            if antigravityEnabled {
+                refreshAntigravity()
+                if colabEnabled { refreshColab() }
+            }
+        case .colab: break
         case .workBuddy:
             if workBuddyEnabled { refreshWorkBuddy(autoClaim: true) }
         }
@@ -1517,9 +1592,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 } else if antigravityTokenUsage == nil || antigravityTokenUsageError != nil || isQuotaStale(antigravityUpdated) {
                     refreshAntigravityTokenUsage()
                 }
+                if colabEnabled, colabQuota == nil || colabError != nil { refreshColab() }
             }
-        case .colab:
-            if colabEnabled, colabQuota == nil || colabError != nil { refreshColab() }
+        case .colab: break
         case .workBuddy:
             if workBuddyEnabled, workBuddyState == nil || workBuddyError != nil { refreshWorkBuddy(autoClaim: true) }
         }
@@ -1538,13 +1613,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         if let url = URL(string: GeminiQuotaReader.usagePageURL) {
             NSWorkspace.shared.open(url)
         }
-    }
-
-    @objc func selectAntigravityStatusBarGroup(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let group = AntigravityStatusBarGroup(rawValue: raw) else { return }
-        antigravityStatusBarGroup = group
-        render()
     }
 
     @objc func toggleAntigravitySessionInspectorPlugin() {
@@ -1700,7 +1768,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         guard colabEnabled, !colabRefreshing else { return }
         lastProviderRefresh[.colab] = Date()
         colabRefreshing = true
-        if activeProvider == .colab {
+        if activeProvider == .antigravity {
             if !menuTracking { render() } else { updateStatusBar() }
         }
         let cookie = googleCookie
@@ -1718,7 +1786,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 case .failure(let failure):
                     self.colabError = failure.localizedDescription
                 }
-                if self.activeProvider == .colab { self.render() }
+                if self.activeProvider == .antigravity { self.render() }
             }
         }
     }
@@ -1820,20 +1888,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         let title: String
         let toolTip: String
         let accessibility: String
-        if activeProvider == .colab {
-            let stale = colabError != nil || (colabUpdated.map { Date().timeIntervalSince($0) > max(60, refreshInterval * 6) } ?? false)
-            let body: String
-            if let colabQuota {
-                let formatted = colabQuota.currentBalance.formatted(.number.precision(.fractionLength(0...1)))
-                body = "CU\n\(formatted)"
-                accessibility = "Google Colab 剩余算力单元 \(colabQuota.balanceText)"
-            } else {
-                body = colabRefreshing ? "正在\n读取" : "CU\n不可用"
-                accessibility = "Google Colab 算力单元暂不可用"
-            }
-            title = (stale ? "⚠ " : "") + body
-            toolTip = "Google Colab 剩余算力单元" + (stale ? "（上次数据，尚未更新）" : "")
-        } else if activeProvider == .workBuddy {
+        if activeProvider == .workBuddy {
             let stale = workBuddyError != nil
             let body: String
             if let remaining = workBuddyState?.remaining {
@@ -1853,7 +1908,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             if let activeQuota = state.quota {
                 switch activeProvider {
                 case .codex: barBody = activeQuota.statusBarTitle
-                case .antigravity: barBody = activeQuota.antigravityStatusBarTitle(for: antigravityStatusBarGroup)
+                case .antigravity: barBody = activeQuota.antigravityStatusBarTitle(for: .gemini)
                 default: barBody = activeQuota.constrainedStatusBarTitle
                 }
             } else {
@@ -2019,11 +2074,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             installPrompt("⚠ 未检测到 WorkBuddy CLI，点击复制官网地址", copyText: workBuddyInstallURL)
             menu.addItem(.separator())
         }
-        if activeProvider == .colab {
-            addColabSection()
-        } else if activeProvider != .workBuddy {
+        if activeProvider != .workBuddy {
             if let currentQuota = state.quota, !currentQuota.buckets.isEmpty {
                 for (id, bucket) in currentQuota.buckets {
+                    let bucketKey = (id + " " + (bucket.limitName ?? "")).lowercased()
+                    let isAntigravityClaude = activeProvider == .antigravity
+                        && (bucketKey.contains("claude") || bucketKey.contains("gpt") || bucketKey.contains("3p"))
+                    if isAntigravityClaude {
+                        if !bucket.windows.isEmpty {
+                            let item = NSMenuItem()
+                            item.view = claudeRingQuotaRow(bucket.windows, stale: stale)
+                            menu.addItem(item)
+                        }
+                        continue
+                    }
                     let fallbackName = activeProvider == .codex && id == "codex" ? "Codex" : (bucket.limitName ?? activeProvider.displayName)
                     let name = bucket.limitName ?? fallbackName
                     let heading = NSMenuItem()
@@ -2057,16 +2121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             }
         }
     if activeProvider == .antigravity {
-        let showGemini = NSMenuItem(title: "Show Gemini in Bar", action: #selector(selectAntigravityStatusBarGroup(_:)), keyEquivalent: "")
-        showGemini.target = self
-        showGemini.representedObject = AntigravityStatusBarGroup.gemini.rawValue
-        showGemini.attributedTitle = rightCheckTitle("Show Gemini in Bar", checked: antigravityStatusBarGroup == .gemini)
-        menu.addItem(showGemini)
-        let showOther = NSMenuItem(title: "Show Claude and GPT in Bar", action: #selector(selectAntigravityStatusBarGroup(_:)), keyEquivalent: "")
-        showOther.target = self
-        showOther.representedObject = AntigravityStatusBarGroup.other.rawValue
-        showOther.attributedTitle = rightCheckTitle("Show Claude and GPT in Bar", checked: antigravityStatusBarGroup == .other)
-        menu.addItem(showOther)
+        addColabSection()
         let injectInspector = NSMenuItem(title: "Inject Session Inspector Plugin", action: #selector(toggleAntigravitySessionInspectorPlugin), keyEquivalent: "")
         injectInspector.target = self
         injectInspector.attributedTitle = rightCheckTitle("Inject Session Inspector Plugin", checked: AntigravitySessionInspectorPlugin.isInstalled())
@@ -2398,11 +2453,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 } else if antigravityTokenUsage == nil || antigravityTokenUsageError != nil {
                     refreshAntigravityTokenUsage()
                 }
+                if colabEnabled, !colabRefreshing, (colabQuota == nil || colabError != nil || isExtendedQuotaStale(colabUpdated)) {
+                    refreshColab()
+                }
             }
-        case .colab:
-            if colabEnabled, !colabRefreshing, (colabQuota == nil || colabError != nil || isExtendedQuotaStale(colabUpdated)) {
-                refreshColab()
-            }
+        case .colab: break
         case .workBuddy:
             if workBuddyEnabled, !workBuddyBusy, (workBuddyState == nil || workBuddyError != nil || isExtendedQuotaStale(workBuddyUpdated)) {
                 refreshWorkBuddy(autoClaim: true)
@@ -3009,11 +3064,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         let enableAntigravity = antigravityEnabledButton?.state == .on
         let showColab = colabEnabledButton?.state == .on
         let enableWorkBuddy = workBuddyEnabledButton?.state == .on
-        if !enableCodex && !enableGemini && !enableAntigravity && !showColab && !enableWorkBuddy {
+        if !enableCodex && !enableGemini && !enableAntigravity && !enableWorkBuddy {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "请至少启用一个服务"
-            alert.informativeText = "请在 Codex、Gemini、Antigravity、Colab 或 WorkBuddy 中至少保留一个勾选项。"
+            alert.informativeText = "请在 Codex、Gemini、Antigravity 或 WorkBuddy 中至少保留一个勾选项。"
             alert.runModal()
             return
         }
@@ -3066,8 +3121,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             antigravityTokenUsage = nil
             antigravityTokenUsageError = nil
         }
-        if showColab {
-            if current == .colab { refreshColab() }
+        if showColab, enableAntigravity {
+            if current == .antigravity { refreshColab() }
         } else {
             colabQuota = nil
             colabUpdated = nil
@@ -3105,12 +3160,12 @@ if CommandLine.arguments.contains("--self-test") {
     settingsDelegate.featureDefaults = featureDefaults
     precondition(settingsDelegate.codexEnabled && settingsDelegate.geminiEnabled && settingsDelegate.antigravityEnabled && settingsDelegate.colabEnabled)
     precondition(!settingsDelegate.workBuddyEnabled && !settingsDelegate.usageCloudEnabled)
-    precondition(settingsDelegate.availableProviders == [.codex, .gemini, .antigravity, .colab])
+    precondition(settingsDelegate.availableProviders == [.codex, .gemini, .antigravity])
     precondition(!settingsDelegate.workBuddyRouteAvailable)
     featureDefaults.setVolatileDomain(["codexEnabled": false, "workBuddyEnabled": true],
                                      forName: UserDefaults.argumentDomain)
     precondition(!settingsDelegate.codexEnabled && settingsDelegate.workBuddyEnabled)
-    precondition(settingsDelegate.availableProviders == [.gemini, .antigravity, .colab, .workBuddy])
+    precondition(settingsDelegate.availableProviders == [.gemini, .antigravity, .workBuddy])
     precondition(settingsDelegate.activeProvider == .gemini)
     try CodexTokenUsageReader.selfTest()
     try CodexQuotaHistory.selfTest()
