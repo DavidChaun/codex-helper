@@ -1479,18 +1479,18 @@ enum ChromeCookieReader {
         return cookies.keys.sorted().map { "\($0)=\(cookies[$0]!)" }.joined(separator: "; ")
     }
 
-    static func readCookies(forHosts hosts: [String], requireGoogleSession: Bool = true) -> [String: String]? {
+    static func readCookies(forHosts hosts: [String], requireGoogleSession: Bool = true, requiredCookiePrefix: String? = nil) -> [String: String]? {
         let paths = chromeProfileCookiePaths()
         guard !paths.isEmpty, let key = chromeAESKey() else { return nil }
         for cookieDB in paths {
-            if let cookies = readCookies(from: cookieDB, key: key, hosts: hosts, requireGoogleSession: requireGoogleSession) {
+            if let cookies = readCookies(from: cookieDB, key: key, hosts: hosts, requireGoogleSession: requireGoogleSession, requiredCookiePrefix: requiredCookiePrefix) {
                 return cookies
             }
         }
         return nil
     }
 
-    private static func readCookies(from dbURL: URL, key: Data, hosts: [String], requireGoogleSession: Bool) -> [String: String]? {
+    private static func readCookies(from dbURL: URL, key: Data, hosts: [String], requireGoogleSession: Bool, requiredCookiePrefix: String?) -> [String: String]? {
         let fm = FileManager.default
         let tempDir = fm.temporaryDirectory.appendingPathComponent("ai-subscription-bar-chrome-\(UUID().uuidString)")
         do {
@@ -1558,6 +1558,11 @@ enum ChromeCookieReader {
         guard !cookies.isEmpty else { return nil }
         if requireGoogleSession {
             guard cookies["__Secure-1PSID"] != nil || cookies["SID"] != nil || cookies["SAPISID"] != nil else {
+                return nil
+            }
+        }
+        if let prefix = requiredCookiePrefix, !prefix.isEmpty {
+            guard cookies.keys.contains(where: { $0 == prefix || $0.hasPrefix(prefix + ".") }) else {
                 return nil
             }
         }

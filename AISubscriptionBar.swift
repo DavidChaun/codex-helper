@@ -1241,6 +1241,36 @@ func flowQuotaRow(_ flow: FlowQuota, stale: Bool) -> NSView {
     return view
 }
 
+func flowMusicQuotaRow(_ music: FlowMusicQuota, stale: Bool) -> NSView {
+    let view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 90))
+    let card = CardSurface(frame: NSRect(x: 12, y: 4, width: 296, height: 82), cornerRadius: 14)
+    view.addSubview(card)
+    let title = centeredLabel("Flow Music 积分", frame: NSRect(x: 26, y: 58, width: 130, height: 18), weight: .semibold)
+    let value = centeredLabel(music.balanceText, frame: NSRect(x: 158, y: 52, width: 136, height: 26), size: 20, weight: .bold)
+    value.font = .monospacedDigitSystemFont(ofSize: 20, weight: .bold)
+    value.alignment = .right
+    value.textColor = stale ? .secondaryLabelColor : music.remainingPercent <= 15 ? quotaConsumptionColor(remaining: Double(music.remainingPercent), stale: false) : .labelColor
+    value.setAccessibilityLabel("Flow Music 剩余 \(music.balanceText)")
+    let dotColor = quotaConsumptionColor(remaining: Double(music.remainingPercent), stale: stale)
+    let dot = StatusDotView(frame: NSRect(x: 26, y: 45, width: 6, height: 6), color: dotColor)
+    let dailyText = music.dailyFreeCredits.map { " + 每日 \($0)" } ?? ""
+    let subText = stale ? "上次结果" : "剩余 \(music.remainingPercent)%（月度 \(music.baselineCredits.formatted(.number))\(dailyText)）"
+    let remaining = centeredLabel(subText, frame: NSRect(x: 36, y: 41, width: 258, height: 14), size: 10.5, color: .secondaryLabelColor)
+    let bar = GlassProgressBar(frame: NSRect(x: 26, y: 27, width: 268, height: 8), progress: Double(music.remainingPercent), stale: stale)
+    bar.setAccessibilityLabel("Flow Music 积分剩余百分比")
+    let footerText: String
+    if let refillAt = music.lastRefillAt {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "M月d日 HH:mm"
+        footerText = "\(formatter.string(from: Date(timeIntervalSince1970: refillAt))) 月度补充"
+    } else {
+        footerText = "来自 www.flowmusic.app"
+    }
+    let footer = centeredLabel(footerText, frame: NSRect(x: 26, y: 9, width: 268, height: 14), size: 10.5, color: .secondaryLabelColor)
+    [title, value, dot, remaining, bar, footer].forEach { view.addSubview($0) }
+    return view
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTextFieldDelegate, SPUUpdaterDelegate {
     lazy var updaterController = SPUStandardUpdaterController(startingUpdater: true,
                                                          updaterDelegate: self,
@@ -1280,6 +1310,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     var flowUpdated: Date?
     var flowError: String?
     var flowRefreshing = false
+    var flowMusicQuota: FlowMusicQuota?
+    var flowMusicUpdated: Date?
+    var flowMusicError: String?
+    var flowMusicRefreshing = false
     private let tokenUsageReader = CodexTokenUsageReader()
     private let tokenUsageQueue = DispatchQueue(label: "local.aisubscriptionbar.token-usage", qos: .utility)
     private lazy var usageSync = CodexUsageSync()
@@ -1527,6 +1561,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             case .gemini:
                 refreshGemini()
                 refreshFlow()
+                refreshFlowMusic()
             case .antigravity:
                 refreshAntigravity()
                 if colabEnabled {
@@ -1551,7 +1586,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     private func activeProviderHasEmptyData() -> Bool {
         switch activeProvider {
         case .codex: return quota == nil
-        case .gemini: return geminiQuota == nil || (flowQuota == nil && flowError == nil)
+        case .gemini: return geminiQuota == nil || (flowQuota == nil && flowError == nil) || (flowMusicQuota == nil && flowMusicError == nil)
         case .antigravity: return antigravityQuota == nil || (colabEnabled && colabQuota == nil && colabError == nil)
         case .colab: return colabQuota == nil
         case .workBuddy: return workBuddyState == nil
@@ -1565,6 +1600,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             if geminiEnabled {
                 refreshGemini()
                 if flowQuota == nil || isExtendedQuotaStale(flowUpdated) { refreshFlow() }
+                if flowMusicQuota == nil || isExtendedQuotaStale(flowMusicUpdated) { refreshFlowMusic() }
             }
         case .antigravity:
             if antigravityEnabled {
@@ -1591,6 +1627,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             if geminiEnabled {
                 refreshGemini()
                 refreshFlow()
+                refreshFlowMusic()
             }
         case .antigravity:
             if antigravityEnabled {
@@ -1629,6 +1666,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             if geminiEnabled {
                 if geminiQuota == nil || geminiError != nil { refreshGemini() }
                 if flowQuota == nil || flowError != nil { refreshFlow() }
+                if flowMusicQuota == nil || flowMusicError != nil { refreshFlowMusic() }
             }
         case .antigravity:
             if antigravityEnabled {
@@ -1662,6 +1700,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
 
     @objc func openFlowPage() {
         if let url = URL(string: FlowQuotaReader.pageURL) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc func openFlowMusicPage() {
+        if let url = URL(string: "https://www.flowmusic.app/session") {
             NSWorkspace.shared.open(url)
         }
     }
@@ -1772,6 +1816,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                     self.flowError = nil
                 case .failure(let failure):
                     self.flowError = failure.localizedDescription
+                }
+                if self.activeProvider == .gemini { self.render() }
+            }
+        }
+    }
+
+    @objc func refreshFlowMusic() {
+        guard geminiEnabled, !flowMusicRefreshing else { return }
+        flowMusicRefreshing = true
+        if activeProvider == .gemini {
+            if !menuTracking { render() } else { updateStatusBar() }
+        }
+        let useChrome = chromeCookieEnabled
+        DispatchQueue.global(qos: .utility).async {
+            let result = Result { try FlowMusicQuotaReader.readQuota(allowChromeCookies: useChrome) }
+            DispatchQueue.main.async {
+                self.flowMusicRefreshing = false
+                switch result {
+                case .success(let value):
+                    self.flowMusicQuota = value
+                    self.flowMusicUpdated = Date()
+                    self.flowMusicError = nil
+                case .failure(let failure):
+                    self.flowMusicError = failure.localizedDescription
                 }
                 if self.activeProvider == .gemini { self.render() }
             }
@@ -2155,6 +2223,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 info(flowRefreshing ? "正在读取 Flow 积分…" : "暂无 Flow 积分数据")
             }
             menu.addItem(.separator())
+
+            let musicStale = flowMusicError != nil || (flowMusicUpdated.map { Date().timeIntervalSince($0) > max(60, refreshInterval * 6) } ?? false)
+            let musicHeading = NSMenuItem()
+            musicHeading.view = quotaHeading("Flow Music", plan: flowMusicQuota?.subscriptionTier)
+            menu.addItem(musicHeading)
+            if let flowMusicQuota {
+                let cardItem = NSMenuItem()
+                cardItem.view = flowMusicQuotaRow(flowMusicQuota, stale: musicStale)
+                menu.addItem(cardItem)
+                if let flowMusicError { info("⚠ " + flowMusicError) }
+            } else if let flowMusicError {
+                info("⚠ " + flowMusicError)
+            } else {
+                info(flowMusicRefreshing ? "正在读取 Flow Music 积分…" : "暂无 Flow Music 积分数据")
+            }
+            menu.addItem(.separator())
         }
 
         let codexInstalled = codexExecutable() != nil
@@ -2216,6 +2300,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 let openFlow = NSMenuItem(title: "打开 Google Flow", action: #selector(openFlowPage), keyEquivalent: "")
                 openFlow.target = self
                 menu.addItem(openFlow)
+                let openFlowMusic = NSMenuItem(title: "打开 Flow Music", action: #selector(openFlowMusicPage), keyEquivalent: "")
+                openFlowMusic.target = self
+                menu.addItem(openFlowMusic)
                 menu.addItem(.separator())
             } else if state.error != nil || (stale && state.quota != nil) {
                 menu.addItem(.separator())
@@ -2550,6 +2637,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 }
                 if !flowRefreshing, (flowQuota == nil || flowError != nil || isExtendedQuotaStale(flowUpdated)) {
                     refreshFlow()
+                }
+                if !flowMusicRefreshing, (flowMusicQuota == nil || flowMusicError != nil || isExtendedQuotaStale(flowMusicUpdated)) {
+                    refreshFlowMusic()
                 }
             }
         case .antigravity:
@@ -3213,6 +3303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             if current == .gemini {
                 refreshGemini()
                 refreshFlow()
+                refreshFlowMusic()
             }
         } else {
             geminiQuota = nil
@@ -3221,6 +3312,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             flowQuota = nil
             flowUpdated = nil
             flowError = nil
+            flowMusicQuota = nil
+            flowMusicUpdated = nil
+            flowMusicError = nil
         }
         if enableAntigravity {
             antigravityTokenUsage = nil
@@ -3367,6 +3461,11 @@ if CommandLine.arguments.contains("--self-test") {
         let flow = try FlowQuotaReader.readQuota(cookieHeader: cookie)
         print("Flow：\(flow.balanceText)（\(flow.remainingPercent)%）")
     } catch { print("Flow：\(error.localizedDescription)") }
+    do {
+        let music = try FlowMusicQuotaReader.readQuota()
+        let tier = music.subscriptionTier.map { " · \($0)" } ?? ""
+        print("Flow Music：\(music.balanceText)（\(music.remainingPercent)%）\(tier)")
+    } catch { print("Flow Music：\(error.localizedDescription)") }
     do { print("Antigravity：\(try AntigravityQuotaReader.readQuota().constrainedStatusBarTitle.replacingOccurrences(of: "\n", with: " · "))") }
     catch { print("Antigravity：\(error.localizedDescription)") }
     do {

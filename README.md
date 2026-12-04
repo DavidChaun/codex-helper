@@ -110,11 +110,13 @@ iCloud 仅增加可选的响应秒数字段，事件指纹不变，重复记录�
 - 后台用量元数据缓存于 `~/Library/Application Support/AI Subscription Bar/BackgroundUsage/v1.json`，日志轮换后保留已读取的数据。缓存与 iCloud 不包含原始日志、标题内容、提示词或凭据；响应标识只存哈希。
 - 记忆任务只要留下明确的原生或后台用量记录就会计入。任务状态数据库中的“完成／失败”记录不是 token 凭据，不从状态或时间推算用量；未记录或在采集前已删除的历史无法还原。`codex-auto-review` 继续按此前约定完全排除。
 
-## Flow Music 后续接入说明
+## Google Flow 与 Flow Music 接入说明
 
-Google Flow（`flow.google.com`）已直接接入 **Gemini** 标签页（通过 Chrome Cookie + `SNlM0e` 调用 `batchexecute?rpcids=nzlxg`）。
+Google Flow（`flow.google.com`）与 **Google Flow Music**（`www.flowmusic.app`）均已接入 **Gemini** 标签页：
+- Google Flow 通过 Chrome Cookie + `SNlM0e` 调用 `batchexecute?rpcids=nzlxg`。
+- Flow Music 通过本地 Chrome Cookie 读取 `www.flowmusic.app` 域下的分片 Supabase Cookie（`sb-sb-auth-token.0`、`sb-sb-auth-token.1`…），拼接并做 base64url 解码提取 `access_token`，以 `Authorization: Bearer` 请求 `/__api/billing/credits`（不修改或轮换 Chrome 中的 `refresh_token`，避免顶掉浏览器登录态；令牌过期时打开 `www.flowmusic.app` 刷新登录即可）。
 
-**Google Flow Music**（`www.flowmusic.app`）暂未内置，以下为实测可用的查询接口与接入方案记录，供后续接入参考：
+以下为 Flow Music 的脱敏请求示例、鉴权要点与返回结构：
 
 ### 1. 接口与示例请求（已脱敏）
 
