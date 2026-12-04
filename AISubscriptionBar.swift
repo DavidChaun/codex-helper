@@ -1212,6 +1212,35 @@ func colabQuotaRow(_ colab: ColabQuota, stale: Bool) -> NSView {
     return view
 }
 
+func flowQuotaRow(_ flow: FlowQuota, stale: Bool) -> NSView {
+    let view = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 90))
+    let card = CardSurface(frame: NSRect(x: 12, y: 4, width: 296, height: 82), cornerRadius: 14)
+    view.addSubview(card)
+    let title = centeredLabel("Flow 积分余额", frame: NSRect(x: 26, y: 58, width: 130, height: 18), weight: .semibold)
+    let value = centeredLabel(flow.balanceText, frame: NSRect(x: 158, y: 52, width: 136, height: 26), size: 20, weight: .bold)
+    value.font = .monospacedDigitSystemFont(ofSize: 20, weight: .bold)
+    value.alignment = .right
+    value.textColor = stale ? .secondaryLabelColor : flow.remainingPercent <= 15 ? quotaConsumptionColor(remaining: Double(flow.remainingPercent), stale: false) : .labelColor
+    value.setAccessibilityLabel("Google Flow 剩余 \(flow.balanceText)")
+    let dotColor = quotaConsumptionColor(remaining: Double(flow.remainingPercent), stale: stale)
+    let dot = StatusDotView(frame: NSRect(x: 26, y: 45, width: 6, height: 6), color: dotColor)
+    let subText = stale ? "上次结果" : "剩余 \(flow.remainingPercent)%（月度 \(flow.baselineCredits.formatted(.number)) + 每日 50）"
+    let remaining = centeredLabel(subText, frame: NSRect(x: 36, y: 41, width: 258, height: 14), size: 10.5, color: .secondaryLabelColor)
+    let bar = GlassProgressBar(frame: NSRect(x: 26, y: 27, width: 268, height: 8), progress: Double(flow.remainingPercent), stale: stale)
+    bar.setAccessibilityLabel("Google Flow 积分剩余百分比")
+    let resetText: String
+    if let timestamp = flow.resetsAt {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "M月d日 HH:mm"
+        resetText = "\(formatter.string(from: Date(timeIntervalSince1970: timestamp))) 月度重置"
+    } else {
+        resetText = "月度重置时间暂不可用"
+    }
+    let footer = centeredLabel(resetText, frame: NSRect(x: 26, y: 9, width: 268, height: 14), size: 10.5, color: .secondaryLabelColor)
+    [title, value, dot, remaining, bar, footer].forEach { view.addSubview($0) }
+    return view
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSTextFieldDelegate, SPUUpdaterDelegate {
     lazy var updaterController = SPUStandardUpdaterController(startingUpdater: true,
                                                          updaterDelegate: self,
@@ -1247,6 +1276,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     var colabUpdated: Date?
     var colabError: String?
     var colabRefreshing = false
+    var flowQuota: FlowQuota?
+    var flowUpdated: Date?
+    var flowError: String?
+    var flowRefreshing = false
     private let tokenUsageReader = CodexTokenUsageReader()
     private let tokenUsageQueue = DispatchQueue(label: "local.aisubscriptionbar.token-usage", qos: .utility)
     private lazy var usageSync = CodexUsageSync()
@@ -1491,7 +1524,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             }
             switch provider {
             case .codex: refresh()
-            case .gemini: refreshGemini()
+            case .gemini:
+                refreshGemini()
+                refreshFlow()
             case .antigravity:
                 refreshAntigravity()
                 if colabEnabled {
@@ -1516,7 +1551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     private func activeProviderHasEmptyData() -> Bool {
         switch activeProvider {
         case .codex: return quota == nil
-        case .gemini: return geminiQuota == nil
+        case .gemini: return geminiQuota == nil || (flowQuota == nil && flowError == nil)
         case .antigravity: return antigravityQuota == nil || (colabEnabled && colabQuota == nil && colabError == nil)
         case .colab: return colabQuota == nil
         case .workBuddy: return workBuddyState == nil
@@ -1526,7 +1561,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
     @objc func refreshAll() {
         switch activeProvider {
         case .codex: if codexEnabled { refresh() }
-        case .gemini: if geminiEnabled { refreshGemini() }
+        case .gemini:
+            if geminiEnabled {
+                refreshGemini()
+                if flowQuota == nil || isExtendedQuotaStale(flowUpdated) { refreshFlow() }
+            }
         case .antigravity:
             if antigravityEnabled {
                 refreshAntigravity()
@@ -1549,7 +1588,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
         case .codex:
             if codexEnabled { refresh() }
         case .gemini:
-            if geminiEnabled { refreshGemini() }
+            if geminiEnabled {
+                refreshGemini()
+                refreshFlow()
+            }
         case .antigravity:
             if antigravityEnabled {
                 refreshAntigravity()
@@ -1584,7 +1626,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 else if tokenUsage == nil || tokenUsageError != nil { refreshTokenUsage() }
             }
         case .gemini:
-            if geminiEnabled, geminiQuota == nil || geminiError != nil { refreshGemini() }
+            if geminiEnabled {
+                if geminiQuota == nil || geminiError != nil { refreshGemini() }
+                if flowQuota == nil || flowError != nil { refreshFlow() }
+            }
         case .antigravity:
             if antigravityEnabled {
                 if antigravityQuota == nil || antigravityError != nil {
@@ -1614,6 +1659,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             NSWorkspace.shared.open(url)
         }
     }
+
+    @objc func openFlowPage() {
+        if let url = URL(string: FlowQuotaReader.pageURL) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+
 
     @objc func toggleAntigravitySessionInspectorPlugin() {
         do {
@@ -1699,6 +1752,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             }
         }
     }
+
+    @objc func refreshFlow() {
+        guard geminiEnabled, !flowRefreshing else { return }
+        flowRefreshing = true
+        if activeProvider == .gemini {
+            if !menuTracking { render() } else { updateStatusBar() }
+        }
+        let cookie = googleCookie
+        let useChrome = chromeCookieEnabled
+        DispatchQueue.global(qos: .utility).async {
+            let result = Result { try FlowQuotaReader.readQuota(cookieHeader: cookie, allowChromeCookies: useChrome) }
+            DispatchQueue.main.async {
+                self.flowRefreshing = false
+                switch result {
+                case .success(let value):
+                    self.flowQuota = value
+                    self.flowUpdated = Date()
+                    self.flowError = nil
+                case .failure(let failure):
+                    self.flowError = failure.localizedDescription
+                }
+                if self.activeProvider == .gemini { self.render() }
+            }
+        }
+    }
+
+
 
     @objc func refreshAntigravity() {
         refreshAntigravityTokenUsage()
@@ -2059,6 +2139,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             }
             menu.addItem(.separator())
         }
+        func addFlowSections() {
+            let flowStale = flowError != nil || (flowUpdated.map { Date().timeIntervalSince($0) > max(60, refreshInterval * 6) } ?? false)
+            let flowHeading = NSMenuItem()
+            flowHeading.view = quotaHeading("Google Flow", plan: flowQuota?.subscriptionTier)
+            menu.addItem(flowHeading)
+            if let flowQuota {
+                let cardItem = NSMenuItem()
+                cardItem.view = flowQuotaRow(flowQuota, stale: flowStale)
+                menu.addItem(cardItem)
+                if let flowError { info("⚠ " + flowError) }
+            } else if let flowError {
+                info("⚠ " + flowError)
+            } else {
+                info(flowRefreshing ? "正在读取 Flow 积分…" : "暂无 Flow 积分数据")
+            }
+            menu.addItem(.separator())
+        }
 
         let codexInstalled = codexExecutable() != nil
         let workBuddyInstalled = workBuddyEnabled && workBuddyCLIInstalled
@@ -2107,7 +2204,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             if let activeError = state.error { info("⚠ " + activeError) }
             if stale, state.quota != nil { info("显示上次结果，请刷新后确认") }
             if activeProvider == .gemini {
-                if geminiError != nil {
+                addFlowSections()
+                if geminiError != nil || flowError != nil {
                     let configCookie = NSMenuItem(title: "配置 Google Cookie…", action: #selector(showSettings), keyEquivalent: "")
                     configCookie.target = self
                     menu.addItem(configCookie)
@@ -2115,6 +2213,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 let openPage = NSMenuItem(title: "打开 Gemini 用量页", action: #selector(openGeminiUsagePage), keyEquivalent: "")
                 openPage.target = self
                 menu.addItem(openPage)
+                let openFlow = NSMenuItem(title: "打开 Google Flow", action: #selector(openFlowPage), keyEquivalent: "")
+                openFlow.target = self
+                menu.addItem(openFlow)
                 menu.addItem(.separator())
             } else if state.error != nil || (stale && state.quota != nil) {
                 menu.addItem(.separator())
@@ -2443,8 +2544,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
                 }
             }
         case .gemini:
-            if geminiEnabled, !geminiRefreshing, (geminiQuota == nil || geminiError != nil || isQuotaStale(geminiUpdated)) {
-                refreshGemini()
+            if geminiEnabled {
+                if !geminiRefreshing, (geminiQuota == nil || geminiError != nil || isQuotaStale(geminiUpdated)) {
+                    refreshGemini()
+                }
+                if !flowRefreshing, (flowQuota == nil || flowError != nil || isExtendedQuotaStale(flowUpdated)) {
+                    refreshFlow()
+                }
             }
         case .antigravity:
             if antigravityEnabled {
@@ -3104,11 +3210,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSText
             tokenUsageError = nil
         }
         if enableGemini {
-            if current == .gemini { refreshGemini() }
+            if current == .gemini {
+                refreshGemini()
+                refreshFlow()
+            }
         } else {
             geminiQuota = nil
             geminiUpdated = nil
             geminiError = nil
+            flowQuota = nil
+            flowUpdated = nil
+            flowError = nil
         }
         if enableAntigravity {
             antigravityTokenUsage = nil
@@ -3251,6 +3363,10 @@ if CommandLine.arguments.contains("--self-test") {
     let cookie = UserDefaults.standard.string(forKey: "googleCookie")
     do { print("Gemini：\(try GeminiQuotaReader.readQuota(cookieHeader: cookie).title)") }
     catch { print("Gemini：\(error.localizedDescription)") }
+    do {
+        let flow = try FlowQuotaReader.readQuota(cookieHeader: cookie)
+        print("Flow：\(flow.balanceText)（\(flow.remainingPercent)%）")
+    } catch { print("Flow：\(error.localizedDescription)") }
     do { print("Antigravity：\(try AntigravityQuotaReader.readQuota().constrainedStatusBarTitle.replacingOccurrences(of: "\n", with: " · "))") }
     catch { print("Antigravity：\(error.localizedDescription)") }
     do {

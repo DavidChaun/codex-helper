@@ -9,7 +9,7 @@ mkdir -p ".build/swift-cache"
 swiftc -swift-version 5 -target arm64-apple-macosx15.0 -module-cache-path ".build/swift-cache" -F Vendor/Sparkle \
   -framework AppKit -framework Network -framework Security -framework Sparkle -lsqlite3 \
   -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-  AISubscriptionBar.swift GoogleAIQuota.swift AntigravityTokenUsage.swift UsageDashboard.swift CodexQuotaHistory.swift CodexTokenUsage.swift UsageSync.swift CodexResponseTiming.swift CodexBackgroundUsage.swift WorkBuddyAccountPool.swift WorkBuddyClient.swift WorkBuddyProxy.swift WorkBuddyMessages.swift ProxyDebugLog.swift -o ".build/AISubscriptionBar"
+  AISubscriptionBar.swift GoogleAIQuota.swift GoogleFlowQuota.swift AntigravityTokenUsage.swift UsageDashboard.swift CodexQuotaHistory.swift CodexTokenUsage.swift UsageSync.swift CodexResponseTiming.swift CodexBackgroundUsage.swift WorkBuddyAccountPool.swift WorkBuddyClient.swift WorkBuddyProxy.swift WorkBuddyMessages.swift ProxyDebugLog.swift -o ".build/AISubscriptionBar"
 cp ".build/AISubscriptionBar" "$app/Contents/MacOS/AISubscriptionBar"
 cp Resources/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 rm -rf "$app/Contents/Resources/antigravity-plugins/session-inspector"
@@ -30,8 +30,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleDisplayName</key><string>AI Subscription Bar</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>88</string>
-<key>CFBundleShortVersionString</key><string>1.14.6</string>
+<key>CFBundleVersion</key><string>89</string>
+<key>CFBundleShortVersionString</key><string>1.14.7</string>
 <key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>

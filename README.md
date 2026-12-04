@@ -109,3 +109,54 @@ iCloud 仅增加可选的响应秒数字段，事件指纹不变，重复记录�
 - 后台记录按日志给出的模型、档位、输入、缓存和输出字段统计，不依据任务名称猜模型。原生补录若没有明确记录请求档位，不从其他请求推定；缺失价格或计价必需字段时仍按 $0；菜单隐藏估算费用为零的模型与区间，但底层 token、去重和同步数据仍保留。诊断命令仍展示完整用量。
 - 后台用量元数据缓存于 `~/Library/Application Support/AI Subscription Bar/BackgroundUsage/v1.json`，日志轮换后保留已读取的数据。缓存与 iCloud 不包含原始日志、标题内容、提示词或凭据；响应标识只存哈希。
 - 记忆任务只要留下明确的原生或后台用量记录就会计入。任务状态数据库中的“完成／失败”记录不是 token 凭据，不从状态或时间推算用量；未记录或在采集前已删除的历史无法还原。`codex-auto-review` 继续按此前约定完全排除。
+
+## Flow Music 后续接入说明
+
+Google Flow（`flow.google.com`）已直接接入 **Gemini** 标签页（通过 Chrome Cookie + `SNlM0e` 调用 `batchexecute?rpcids=nzlxg`）。
+
+**Google Flow Music**（`www.flowmusic.app`）暂未内置，以下为实测可用的查询接口与接入方案记录，供后续接入参考：
+
+### 1. 接口与示例请求（已脱敏）
+
+```bash
+curl --url 'https://www.flowmusic.app/__api/billing/credits' \
+  -H 'accept: */*' \
+  -H 'authorization: Bearer <SUPABASE_ACCESS_TOKEN>' \
+  -H 'content-type: application/json' \
+  -H 'referer: https://www.flowmusic.app/session' \
+  -b '<FLOWMUSIC_COOKIES>'
+```
+
+### 2. 鉴权要点
+
+- 该接口仅传 `Cookie` 会返回 `401`，必须携带 `Authorization: Bearer <SUPABASE_ACCESS_TOKEN>`。
+- 浏览器登录态保存在 `www.flowmusic.app` 域下的分片 Supabase Cookie（`sb-sb-auth-token.0`、`sb-sb-auth-token.1`…），按序号拼接后去掉 `base64-` 前缀做 base64url 解码，即可得到包含 `access_token`、`refresh_token`、`expires_at`（有效期 3600 秒）的 JSON。
+- 后续接入方案：
+  1. 通过本地 Chrome Cookie 解密读取 `sb-sb-auth-token.*`（`ChromeCookieReader.readCookies(forHosts: [".flowmusic.app", "www.flowmusic.app", "flowmusic.app"], requireGoogleSession: false)` 已在 `GoogleAIQuota.swift` 预留）并动态提取 `access_token`。
+  2. 或接入独立 Supabase `refresh_token` 刷新流程，避免 1 小时过期后重新登录。
+
+### 3. 返回数据结构
+
+```json
+{
+  "data": {
+    "tokens_remaining": 126360.0,
+    "credits_remaining": 10530.0
+  },
+  "add_token_transactions": [
+    {
+      "type": "subscription-refill",
+      "credits": 10000,
+      "created_at": "2026-12-04T07:05:14.419669Z"
+    },
+    {
+      "type": "daily-free",
+      "credits": 30,
+      "created_at": "2026-12-04T07:05:14.382762Z"
+    }
+  ]
+}
+```
+
+- `data.credits_remaining`：当前剩余积分。
+- `add_token_transactions` 中 `type == "subscription-refill"` 的 `credits` 对应月度套餐基准（Starter `3,000` / Plus `10,000` / Member `30,000`），`type == "daily-free"` 为每日免费补充积分。

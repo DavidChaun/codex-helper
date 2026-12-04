@@ -110,8 +110,8 @@ private final class LoopbackTLSDelegate: NSObject, URLSessionDelegate {
 
 // MARK: - HTTP & Parsing Helpers
 
-private func synchronousHTTPRequest(_ request: URLRequest, timeout: TimeInterval = 15,
-                                    allowLoopbackSelfSigned: Bool = false) throws -> (Data, HTTPURLResponse) {
+func synchronousHTTPRequest(_ request: URLRequest, timeout: TimeInterval = 15,
+                            allowLoopbackSelfSigned: Bool = false) throws -> (Data, HTTPURLResponse) {
     let config = URLSessionConfiguration.ephemeral
     config.timeoutIntervalForRequest = timeout
     config.timeoutIntervalForResource = timeout
@@ -1345,6 +1345,9 @@ enum GoogleAIQuotaSelfTest {
 
         // 9. Antigravity local SQLite + Protobuf token usage & USD pricing
         try AntigravityTokenUsageReader.selfTest()
+
+        // 10. Google Flow & Flow Music credit parsers
+        try GoogleFlowQuotaSelfTest.run()
     }
 }
 
@@ -1471,18 +1474,23 @@ enum ChromeCookieReader {
         return profiles
     }
 
-    static func readCookieHeader(forHosts hosts: [String]) -> String? {
+    static func readCookieHeader(forHosts hosts: [String], requireGoogleSession: Bool = true) -> String? {
+        guard let cookies = readCookies(forHosts: hosts, requireGoogleSession: requireGoogleSession) else { return nil }
+        return cookies.keys.sorted().map { "\($0)=\(cookies[$0]!)" }.joined(separator: "; ")
+    }
+
+    static func readCookies(forHosts hosts: [String], requireGoogleSession: Bool = true) -> [String: String]? {
         let paths = chromeProfileCookiePaths()
         guard !paths.isEmpty, let key = chromeAESKey() else { return nil }
         for cookieDB in paths {
-            if let header = readCookieHeader(from: cookieDB, key: key, hosts: hosts) {
-                return header
+            if let cookies = readCookies(from: cookieDB, key: key, hosts: hosts, requireGoogleSession: requireGoogleSession) {
+                return cookies
             }
         }
         return nil
     }
 
-    private static func readCookieHeader(from dbURL: URL, key: Data, hosts: [String]) -> String? {
+    private static func readCookies(from dbURL: URL, key: Data, hosts: [String], requireGoogleSession: Bool) -> [String: String]? {
         let fm = FileManager.default
         let tempDir = fm.temporaryDirectory.appendingPathComponent("ai-subscription-bar-chrome-\(UUID().uuidString)")
         do {
@@ -1547,10 +1555,12 @@ enum ChromeCookieReader {
                 cookies[name] = decoded
             }
         }
-        // Verify this profile actually has a Google session cookie before returning.
-        guard cookies["__Secure-1PSID"] != nil || cookies["SID"] != nil || cookies["SAPISID"] != nil else {
-            return nil
+        guard !cookies.isEmpty else { return nil }
+        if requireGoogleSession {
+            guard cookies["__Secure-1PSID"] != nil || cookies["SID"] != nil || cookies["SAPISID"] != nil else {
+                return nil
+            }
         }
-        return cookies.keys.sorted().map { "\($0)=\(cookies[$0]!)" }.joined(separator: "; ")
+        return cookies
     }
 }
